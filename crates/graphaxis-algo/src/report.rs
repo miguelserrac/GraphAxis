@@ -1,0 +1,544 @@
+//! Informe de auditoría en Markdown y HTML autocontenido.
+
+use crate::{
+    centrality::top_k,
+    community::CommunityInfo,
+    connectivity::{strong_components, weak_components},
+    resilience::{Curve, Impact, Strategy},
+};
+use graphaxis_core::{
+    datetime,
+    view::{metric, Finding, FindingKind, Lang},
+    Graph, GraphView,
+};
+use std::fmt::Write;
+
+/// Datos que se incluyen en el informe. Lo que falte se omite.
+pub struct ReportInput<'a> {
+    pub graph: &'a Graph,
+    pub view: &'a GraphView<'a>,
+    pub lang: Lang,
+    pub seed: u64,
+    /// Segundos epoch de generación.
+    pub generated_at: i64,
+    pub modularity: Option<f64>,
+    pub communities: &'a [CommunityInfo],
+    pub findings: &'a [Finding],
+    pub impact: Option<&'a Impact>,
+    pub curves: &'a [Curve],
+    pub top: usize,
+}
+
+enum Block {
+    H1(String),
+    H2(String),
+    H3(String),
+    Text(String),
+    Table(Vec<String>, Vec<Vec<String>>),
+    Chart(String),
+}
+
+/// Número legible con precisión adaptada a su magnitud.
+pub fn fmt_num(x: f64) -> String {
+    if x.is_nan() {
+        "—".into()
+    } else if x == x.trunc() && x.abs() < 1e15 {
+        format!("{x:.0}")
+    } else if x.abs() >= 1000.0 {
+        format!("{x:.1}")
+    } else if x.abs() >= 1e-5 {
+        // Cuatro cifras significativas, sin ceros sobrantes.
+        let decimals = (3 - x.abs().log10().floor() as i32).max(0) as usize;
+        let s = format!("{x:.decimals$}");
+        if s.contains('.') {
+            s.trim_end_matches('0').trim_end_matches('.').to_owned()
+        } else {
+            s
+        }
+    } else {
+        format!("{x:.3e}")
+    }
+}
+
+pub fn strategy_name(s: Strategy, l: Lang) -> &'static str {
+    match s {
+        Strategy::Degree => l.t("Ataque por grado", "Degree attack"),
+        Strategy::Betweenness => l.t("Ataque por intermediación", "Betweenness attack"),
+        Strategy::PageRank => l.t("Ataque por PageRank", "PageRank attack"),
+        Strategy::Articulation => l.t("Ataque a puntos de articulación", "Cut-vertex attack"),
+        Strategy::Random => l.t("Fallo aleatorio", "Random failure"),
+    }
+}
+
+pub fn finding_name(k: FindingKind, l: Lang) -> &'static str {
+    match k {
+        FindingKind::Cycle => l.t("Ciclo sospechoso", "Suspicious cycle"),
+        FindingKind::PassThrough => l.t("Nodo de paso", "Pass-through node"),
+        FindingKind::Broker => l.t("Broker inter-comunidad", "Inter-community broker"),
+        FindingKind::NodeOutlier => l.t("Nodo atípico", "Node outlier"),
+        FindingKind::EdgeOutlier => l.t("Arista atípica", "Edge outlier"),
+        FindingKind::Articulation => l.t("Punto de articulación", "Cut vertex"),
+        FindingKind::Bridge => l.t("Arista puente", "Bridge edge"),
+        FindingKind::MinCut => l.t("Corte mínimo", "Min cut"),
+    }
+}
+
+/// Nombre traducido de una magnitud de hallazgo.
+pub fn detail_name(key: &str, l: Lang) -> &str {
+    match key {
+        "length" => l.t("longitud", "length"),
+        "total_flow" => l.t("flujo total", "total flow"),
+        "bottleneck" => l.t("cuello de botella", "bottleneck"),
+        "in_weight" => l.t("entradas", "inflow"),
+        "out_weight" => l.t("salidas", "outflow"),
+        "retention" => l.t("retención", "retention"),
+        "in_degree" => l.t("grado entrada", "in-degree"),
+        "out_degree" => l.t("grado salida", "out-degree"),
+        "betweenness" => l.t("intermediación", "betweenness"),
+        "participation" => l.t("participación", "participation"),
+        "communities" => l.t("comunidades", "communities"),
+        "separated" => l.t("nodos separados", "separated nodes"),
+        "weight" => l.t("peso", "weight"),
+        k => k,
+    }
+}
+
+pub fn details_text(f: &Finding, l: Lang) -> String {
+    f.details
+        .iter()
+        .map(|(k, v)| format!("{}: {}", detail_name(k, l), fmt_num(*v)))
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// Nodos implicados, abreviados a partir de ocho.
+pub fn nodes_text(g: &Graph, f: &Finding) -> String {
+    let sep = match f.kind {
+        FindingKind::Cycle | FindingKind::Bridge | FindingKind::EdgeOutlier => " → ",
+        _ => ", ",
+    };
+    let mut s = f
+        .nodes
+        .iter()
+        .take(8)
+        .map(|&u| g.label(u))
+        .collect::<Vec<_>>()
+        .join(sep);
+    if f.nodes.len() > 8 {
+        let _ = write!(s, "{sep}… (+{})", f.nodes.len() - 8);
+    }
+    s
+}
+
+fn build(r: &ReportInput<'_>) -> Vec<Block> {
+    let (g, v, l) = (r.graph, r.view, r.lang);
+    let s = |es: &str, en: &str| l.t(es, en).to_owned();
+    let kv = || vec![s("Propiedad", "Property"), s("Valor", "Value")];
+    let mut b = vec![
+        Block::H1(format!(
+            "{} — {}",
+            l.t("Informe de auditoría", "Audit report"),
+            g.name
+        )),
+        Block::Text(format!(
+            "GraphAxis · {} · {}: {} · SHA-256: {}",
+            datetime::format_iso(r.generated_at),
+            l.t("semilla", "seed"),
+            r.seed,
+            g.data_hash
+        )),
+        Block::H2(s("Resumen topológico", "Topology summary")),
+    ];
+    let (wcc, scc) = (weak_components(v), strong_components(v));
+    let (n, m) = (v.nodes.count(), v.edges.count());
+    let pairs = n as f64 * (n as f64 - 1.0) / if g.topo.directed { 1.0 } else { 2.0 };
+    let mut rows = vec![
+        vec![
+            s("Nodos activos / totales", "Active / total nodes"),
+            format!("{n} / {}", g.node_count()),
+        ],
+        vec![
+            s("Aristas activas / totales", "Active / total edges"),
+            format!("{m} / {}", g.edge_count()),
+        ],
+        vec![
+            s("Dirigido", "Directed"),
+            s(
+                if g.topo.directed { "sí" } else { "no" },
+                if g.topo.directed { "yes" } else { "no" },
+            ),
+        ],
+        vec![
+            s("Densidad", "Density"),
+            fmt_num(if pairs > 0.0 { m as f64 / pairs } else { 0.0 }),
+        ],
+        vec![
+            s("Grado medio", "Mean degree"),
+            fmt_num(2.0 * m as f64 / n.max(1) as f64),
+        ],
+        vec![
+            s("Componentes débiles", "Weak components"),
+            wcc.count().to_string(),
+        ],
+        vec![
+            s("Componente gigante", "Giant component"),
+            format!(
+                "{} ({:.1} %)",
+                wcc.largest(),
+                100.0 * wcc.largest() as f64 / n.max(1) as f64
+            ),
+        ],
+    ];
+    if g.topo.directed {
+        let big = scc.sizes.iter().filter(|&&x| x > 1).count();
+        rows.push(vec![
+            s(
+                "Componentes fuertes no triviales",
+                "Non-trivial strong components",
+            ),
+            big.to_string(),
+        ]);
+    }
+    b.push(Block::Table(kv(), rows));
+
+    let names = [
+        (metric::PAGERANK, "PageRank"),
+        (metric::BETWEENNESS, l.t("Intermediación", "Betweenness")),
+        (
+            metric::HARMONIC,
+            l.t("Centralidad armónica", "Harmonic centrality"),
+        ),
+        (metric::DEGREE, l.t("Grado", "Degree")),
+        (
+            metric::AUTHORITY,
+            l.t("Autoridad (HITS)", "Authority (HITS)"),
+        ),
+        (metric::HUB, l.t("Hub (HITS)", "Hub (HITS)")),
+        (metric::KCORE, "K-core"),
+    ];
+    let mut titled = false;
+    for (key, title) in names {
+        let Some(c) = g.nodes.data(key) else { continue };
+        if !titled {
+            b.push(Block::H2(s("Nodos más centrales", "Most central nodes")));
+            titled = true;
+        }
+        let x: Vec<f64> = (0..g.node_count() as u32)
+            .map(|u| c.num(u).filter(|_| v.nodes.get(u)).unwrap_or(f64::NAN))
+            .collect();
+        b.push(Block::H3(title.to_owned()));
+        b.push(Block::Table(
+            vec![
+                "#".into(),
+                "ID".into(),
+                s("Etiqueta", "Label"),
+                s("Valor", "Value"),
+            ],
+            top_k(&x, r.top)
+                .into_iter()
+                .enumerate()
+                .map(|(i, (u, x))| {
+                    vec![
+                        (i + 1).to_string(),
+                        g.id(u).into(),
+                        g.label(u).into(),
+                        fmt_num(x),
+                    ]
+                })
+                .collect(),
+        ));
+    }
+    if !r.communities.is_empty() {
+        b.push(Block::H2(s("Comunidades", "Communities")));
+        b.push(Block::Text(format!(
+            "{} {} · Q = {}",
+            r.communities.len(),
+            l.t("comunidades", "communities"),
+            fmt_num(r.modularity.unwrap_or(f64::NAN))
+        )));
+        b.push(Block::Table(
+            vec![
+                "ID".into(),
+                s("Tamaño", "Size"),
+                s("Aristas internas", "Internal edges"),
+                s("Densidad", "Density"),
+                s("Representante", "Representative"),
+            ],
+            r.communities
+                .iter()
+                .take(20)
+                .map(|c| {
+                    vec![
+                        c.id.to_string(),
+                        c.size.to_string(),
+                        c.internal_edges.to_string(),
+                        fmt_num(c.density),
+                        g.label(c.representative).into(),
+                    ]
+                })
+                .collect(),
+        ));
+    }
+    b.push(Block::H2(s("Hallazgos de auditoría", "Audit findings")));
+    if r.findings.is_empty() {
+        b.push(Block::Text(s(
+            "No hay hallazgos registrados. Ejecuta los análisis de Auditoría y Riesgo para incluirlos.",
+            "No findings recorded. Run the Audit & Risk analyses to include them.",
+        )));
+    }
+    let mut kinds: Vec<FindingKind> = Vec::new();
+    for f in r.findings {
+        if !kinds.contains(&f.kind) {
+            kinds.push(f.kind);
+        }
+    }
+    for k in kinds {
+        let list: Vec<&Finding> = r.findings.iter().filter(|f| f.kind == k).collect();
+        b.push(Block::H3(format!(
+            "{} ({})",
+            finding_name(k, l),
+            list.len()
+        )));
+        b.push(Block::Table(
+            vec!["#".into(), s("Nodos", "Nodes"), s("Detalle", "Detail")],
+            list.iter()
+                .take(25)
+                .enumerate()
+                .map(|(i, f)| vec![(i + 1).to_string(), nodes_text(g, f), details_text(f, l)])
+                .collect(),
+        ));
+    }
+    if r.impact.is_some() || !r.curves.is_empty() {
+        b.push(Block::H2(s("Resiliencia", "Resilience")));
+    }
+    if let Some(i) = r.impact {
+        b.push(Block::H3(s("Simulación de caída", "What-if removal")));
+        let mut rows = vec![
+            vec![
+                s("Nodos / aristas caídos", "Dropped nodes / edges"),
+                format!("{} / {}", i.dropped_nodes, i.dropped_edges),
+            ],
+            vec![
+                s("Componente gigante", "Giant component"),
+                format!("{:.1} % → {:.1} %", i.lcc_pct_before, i.lcc_pct_after),
+            ],
+            vec![
+                s("Componentes nuevos", "New components"),
+                i.new_components.to_string(),
+            ],
+            vec![
+                s("Radio de impacto (nodos)", "Blast radius (nodes)"),
+                i.blast_radius.len().to_string(),
+            ],
+        ];
+        if let (Some(a), Some(z)) = (i.flow_before, i.flow_after) {
+            rows.push(vec![
+                s("Flujo máximo", "Max flow"),
+                format!("{} → {}", fmt_num(a), fmt_num(z)),
+            ]);
+        }
+        b.push(Block::Table(kv(), rows));
+    }
+    if !r.curves.is_empty() {
+        b.push(Block::H3(s("Curva de percolación", "Percolation curve")));
+        b.push(Block::Chart(chart_svg(r.curves, l)));
+        let at = |c: &Curve, f: f64| {
+            c.points
+                .iter()
+                .find(|p| (p.0 - f).abs() < 1e-9)
+                .map_or("—".into(), |p| format!("{:.1} %", p.1 * 100.0))
+        };
+        b.push(Block::Table(
+            vec![
+                s("Estrategia", "Strategy"),
+                s("Índice R", "R index"),
+                "S (5 %)".into(),
+                "S (10 %)".into(),
+                "S (30 %)".into(),
+            ],
+            r.curves
+                .iter()
+                .map(|c| {
+                    vec![
+                        strategy_name(c.strategy, l).into(),
+                        format!("{:.4}", c.robustness),
+                        at(c, 0.05),
+                        at(c, 0.10),
+                        at(c, 0.30),
+                    ]
+                })
+                .collect(),
+        ));
+        b.push(Block::Text(s(
+            "S es el tamaño relativo del componente gigante. R es el índice de Schneider (máximo teórico 0,5); valores bajos indican fragilidad.",
+            "S is the relative size of the giant component. R is Schneider's index (theoretical maximum 0.5); low values mean fragility.",
+        )));
+    }
+    b
+}
+
+/// Colores de trazo por estrategia, compartidos con la interfaz.
+pub fn strategy_color(s: Strategy) -> [u8; 3] {
+    match s {
+        Strategy::Degree => [0xB0, 0x4A, 0x48],
+        Strategy::Betweenness => [0xA8, 0x80, 0x3B],
+        Strategy::PageRank => [0x4A, 0x6B, 0x8A],
+        Strategy::Articulation => [0x6E, 0x55, 0x7A],
+        Strategy::Random => [0x2B, 0x8A, 0x6B],
+    }
+}
+
+fn chart_svg(curves: &[Curve], l: Lang) -> String {
+    let (w, h, left, top) = (640.0, 260.0, 44.0, 12.0);
+    let max = curves
+        .iter()
+        .filter_map(|c| c.points.last())
+        .fold(0.01f64, |a, p| a.max(p.0));
+    let x = |f: f64| left + f / max * (w - left - 12.0);
+    let y = |s: f64| top + (1.0 - s) * (h - top - 34.0);
+    let mut o = format!(
+        "<svg viewBox=\"0 0 {w} {}\" role=\"img\" font-size=\"11\" fill=\"#515C6B\">",
+        h + 18.0 * curves.len().div_ceil(2) as f64
+    );
+    for i in 0..=4 {
+        let s = f64::from(i) / 4.0;
+        let _ = write!(
+            o,
+            "<path d=\"M{left} {0:.1}H{1}\" stroke=\"#D9DFE7\"/><text x=\"{2}\" y=\"{3:.1}\" text-anchor=\"end\">{4:.0} %</text>",
+            y(s),
+            w - 12.0,
+            left - 6.0,
+            y(s) + 4.0,
+            s * 100.0
+        );
+    }
+    for i in 0..=3 {
+        let f = max * f64::from(i) / 3.0;
+        let _ = write!(
+            o,
+            "<text x=\"{:.1}\" y=\"{}\" text-anchor=\"middle\">{:.0} %</text>",
+            x(f),
+            h - 16.0,
+            f * 100.0
+        );
+    }
+    let _ = write!(
+        o,
+        "<text x=\"{}\" y=\"{}\" text-anchor=\"middle\">{}</text>",
+        w / 2.0,
+        h - 2.0,
+        l.t("Nodos retirados", "Removed nodes")
+    );
+    for (i, c) in curves.iter().enumerate() {
+        let [r, g, b] = strategy_color(c.strategy);
+        let color = format!("#{r:02X}{g:02X}{b:02X}");
+        let pts: Vec<String> = c
+            .points
+            .iter()
+            .map(|p| format!("{:.1},{:.1}", x(p.0), y(p.1)))
+            .collect();
+        let dash = if c.strategy == Strategy::Random {
+            " stroke-dasharray=\"6 4\""
+        } else {
+            ""
+        };
+        let (lx, ly) = (
+            left + (i % 2) as f64 * 300.0,
+            h + 14.0 + (i / 2) as f64 * 18.0,
+        );
+        let _ = write!(
+            o,
+            "<polyline points=\"{0}\" fill=\"none\" stroke=\"{color}\" stroke-width=\"2\"{dash}/>\
+             <path d=\"M{lx} {1:.1}h18\" stroke=\"{color}\" stroke-width=\"3\"{dash}/>\
+             <text x=\"{2:.1}\" y=\"{ly:.1}\">{3} (R = {4:.3})</text>",
+            pts.join(" "),
+            ly - 4.0,
+            lx + 24.0,
+            strategy_name(c.strategy, l),
+            c.robustness
+        );
+    }
+    o.push_str("</svg>");
+    o
+}
+
+fn md_cell(s: &str) -> String {
+    s.replace('|', "\\|").replace('\n', " ")
+}
+
+pub fn markdown(r: &ReportInput<'_>) -> String {
+    let mut o = String::new();
+    for b in build(r) {
+        let _ = match b {
+            Block::H1(t) => writeln!(o, "# {t}\n"),
+            Block::H2(t) => writeln!(o, "## {t}\n"),
+            Block::H3(t) => writeln!(o, "### {t}\n"),
+            Block::Text(t) => writeln!(o, "{t}\n"),
+            // El gráfico solo existe en HTML; la tabla siguiente lleva los datos.
+            Block::Chart(_) => Ok(()),
+            Block::Table(h, rows) => {
+                let line = |c: &[String]| {
+                    let c: Vec<String> = c.iter().map(|s| md_cell(s)).collect();
+                    format!("| {} |\n", c.join(" | "))
+                };
+                o.push_str(&line(&h));
+                o.push_str(&format!("|{}\n", " --- |".repeat(h.len())));
+                rows.iter().for_each(|r| o.push_str(&line(r)));
+                writeln!(o)
+            }
+        };
+    }
+    o
+}
+
+fn html_esc(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+const CSS: &str = "body{font:15px/1.55 'Segoe UI',system-ui,sans-serif;color:#141920;background:#F3F5F7;margin:0}\
+main{max-width:960px;margin:32px auto;background:#fff;border:1px solid #D9DFE7;border-radius:6px;padding:32px 40px}\
+h1{font-size:24px;color:#0F4F3C;margin:0 0 8px}h2{font-size:18px;margin:32px 0 8px;padding-top:16px;border-top:1px solid #D9DFE7}\
+h3{font-size:15px;margin:20px 0 6px;color:#515C6B}p{color:#515C6B;overflow-wrap:anywhere}\
+table{border-collapse:collapse;width:100%;font-size:13px;font-variant-numeric:tabular-nums}\
+th,td{text-align:left;padding:6px 10px;border-bottom:1px solid #D9DFE7;overflow-wrap:anywhere}th{color:#515C6B;font-weight:600}\
+svg{width:100%;height:auto;margin:8px 0}";
+
+pub fn html(r: &ReportInput<'_>) -> String {
+    let title = html_esc(&r.graph.name);
+    let mut o = format!(
+        "<!DOCTYPE html>\n<html lang=\"{}\"><head><meta charset=\"utf-8\">\
+         <meta name=\"viewport\" content=\"width=device-width\"><title>{title} — GraphAxis</title>\
+         <style>{CSS}</style></head><body><main>\n",
+        r.lang.t("es", "en")
+    );
+    for b in build(r) {
+        let _ = match b {
+            Block::H1(t) => writeln!(o, "<h1>{}</h1>", html_esc(&t)),
+            Block::H2(t) => writeln!(o, "<h2>{}</h2>", html_esc(&t)),
+            Block::H3(t) => writeln!(o, "<h3>{}</h3>", html_esc(&t)),
+            Block::Text(t) => writeln!(o, "<p>{}</p>", html_esc(&t)),
+            Block::Chart(svg) => writeln!(o, "{svg}"),
+            Block::Table(h, rows) => {
+                let cells = |tag: &str, c: &[String]| -> String {
+                    let c: Vec<String> = c
+                        .iter()
+                        .map(|s| format!("<{tag}>{}</{tag}>", html_esc(s)))
+                        .collect();
+                    format!("<tr>{}</tr>", c.concat())
+                };
+                let body: Vec<String> = rows.iter().map(|r| cells("td", r)).collect();
+                writeln!(
+                    o,
+                    "<table><thead>{}</thead><tbody>{}</tbody></table>",
+                    cells("th", &h),
+                    body.concat()
+                )
+            }
+        };
+    }
+    o.push_str("</main></body></html>\n");
+    o
+}

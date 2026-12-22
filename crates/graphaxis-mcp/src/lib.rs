@@ -1,0 +1,17 @@
+//! Servidor MCP de GraphAxis y estado compartido con la interfaz.
+//!
+//! La ventana y el servidor operan sobre el mismo [`state::SharedGraphState`];
+//! las órdenes visuales llegan a la interfaz por un canal y un repintado.
+
+pub mod config;
+pub mod jobs;
+pub mod protocol;
+pub mod schema;
+pub mod server;
+pub mod state;
+pub mod tools;
+
+pub use config::McpConfig;
+pub use jobs::{Job, JobInput, JobOutput};
+pub use server::{Hub, McpServer};
+pub use state::{Shared, SharedGraphState, VisualCommand};

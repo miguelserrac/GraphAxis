@@ -1,0 +1,370 @@
+//! Estado del grafo compartido entre la interfaz y el servidor MCP.
+
+use graphaxis_algo::{
+    community::{CommunityInfo, Method},
+    resilience::{Curve, Impact},
+};
+use graphaxis_core::{
+    filter,
+    io::Mapping,
+    project::Source,
+    view::{metric, FilterState, Finding, Lang, LayoutKind, VisualStyle},
+    BitSet, Graph, Masks,
+};
+use graphaxis_layout::{ForceParams, PositionFrames, Timeline};
+use parking_lot::RwLock;
+use std::{collections::HashMap, sync::Arc};
+
+pub type Shared = Arc<RwLock<SharedGraphState>>;
+
+/// Orden para la interfaz tras modificar el estado compartido.
+#[derive(Clone, Debug)]
+pub enum VisualCommand {
+    /// El grafo se ha sustituido: hay que recrear layout y escena.
+    GraphReplaced,
+    /// Cambiaron estilo, filtros, máscaras, foco o métricas.
+    Refresh,
+    /// Encuadra los nodos indicados con animación.
+    FlyTo(Vec<u32>),
+    /// Encuadra todo el grafo visible.
+    FitAll,
+    /// Aplica el layout activo del estado.
+    ApplyLayout,
+    /// Aviso discreto sobre el lienzo.
+    Notice(String),
+}
+
+/// Entrada de la pestaña «Registro MCP».
+#[derive(Clone, Debug)]
+pub struct LogEntry {
+    /// Segundos epoch.
+    pub at: i64,
+    pub tool: String,
+    pub summary: String,
+    pub ok: bool,
+    pub millis: u64,
+    /// Modificó lo que se ve en pantalla.
+    pub visual: bool,
+}
+
+/// Fiabilidad de una métrica calculada.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MetricNote {
+    pub exact: bool,
+    pub pivots: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct CommunitySummary {
+    pub method: Method,
+    pub resolution: f64,
+    pub modularity: f64,
+    pub info: Vec<CommunityInfo>,
+}
+
+/// Subgrafo resaltado; el resto se atenúa.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Focus {
+    pub nodes: Vec<u32>,
+    pub edges: Vec<u32>,
+}
+
+impl Focus {
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty() && self.edges.is_empty()
+    }
+}
+
+/// Instantánea ligera para deshacer y rehacer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VisualSnapshot {
+    style: VisualStyle,
+    filters: FilterState,
+    focus: Focus,
+    selection: Vec<u32>,
+    isolated: Option<Arc<Vec<u32>>>,
+    dropped_nodes: Vec<u32>,
+    dropped_edges: Vec<u32>,
+}
+
+const MAX_UNDO: usize = 100;
+const MAX_LOG: usize = 500;
+
+pub struct SharedGraphState {
+    pub graph: Option<Graph>,
+    /// Cambia al sustituir el grafo; invalida trabajos en curso.
+    pub graph_revision: u64,
+    /// Cambia con cualquier modificación visible.
+    pub version: u64,
+    pub name: String,
+    pub source: Source,
+    pub mapping: Mapping,
+    pub seed: u64,
+    pub lang: Lang,
+    pub masks: Masks,
+    pub filters: FilterState,
+    pub style: VisualStyle,
+    pub layout: LayoutKind,
+    pub force: ForceParams,
+    pub selection: Vec<u32>,
+    pub selected_edge: Option<u32>,
+    pub focus: Focus,
+    pub isolated: Option<Arc<Vec<u32>>>,
+    /// Origen y destino para caminos y flujo.
+    pub terminals: (Option<u32>, Option<u32>),
+    pub timeline: Option<Timeline>,
+    pub findings: Vec<Finding>,
+    pub communities: Option<CommunitySummary>,
+    pub impact: Option<Impact>,
+    pub curves: Vec<Curve>,
+    pub notes: HashMap<String, MetricNote>,
+    pub frames: Option<Arc<PositionFrames>>,
+    pub log: Vec<LogEntry>,
+    pub dirty: bool,
+    undo: Vec<VisualSnapshot>,
+    redo: Vec<VisualSnapshot>,
+}
+
+impl Default for SharedGraphState {
+    fn default() -> Self {
+        Self {
+            graph: None,
+            graph_revision: 0,
+            version: 0,
+            name: String::new(),
+            source: Source::Embedded,
+            mapping: Mapping::default(),
+            seed: 42,
+            lang: Lang::Es,
+            masks: Masks::default(),
+            filters: FilterState::default(),
+            style: VisualStyle::default(),
+            layout: LayoutKind::ForceAtlas2,
+            force: ForceParams::default(),
+            selection: Vec::new(),
+            selected_edge: None,
+            focus: Focus::default(),
+            isolated: None,
+            terminals: (None, None),
+            timeline: None,
+            findings: Vec::new(),
+            communities: None,
+            impact: None,
+            curves: Vec::new(),
+            notes: HashMap::new(),
+            frames: None,
+            log: Vec::new(),
+            dirty: false,
+            undo: Vec::new(),
+            redo: Vec::new(),
+        }
+    }
+}
+
+impl SharedGraphState {
+    pub fn new_shared() -> Shared {
+        Arc::new(RwLock::new(Self::default()))
+    }
+
+    /// Marca el contenido como modificado y fuerza el redibujado.
+    pub fn touch(&mut self) {
+        self.version += 1;
+        self.dirty = true;
+    }
+
+    /// Sustituye el grafo y reinicia todo el estado derivado.
+    pub fn load(&mut self, graph: Graph, source: Source, mapping: Mapping) {
+        self.name = graph.name.clone();
+        self.masks = Masks::all(graph.node_count(), graph.edge_count());
+        self.timeline = graph.timestamps().and_then(Timeline::new);
+        self.style.color_by = graph.category_col.clone();
+        self.style.size_by = Some(metric::DEGREE.into());
+        // Con muchas aristas, la opacidad inicial baja para que se vea la densidad.
+        self.style.edge_opacity =
+            (0.45 * (3000.0 / graph.edge_count().max(1) as f32).sqrt()).clamp(0.05, 0.45);
+        self.source = source;
+        self.mapping = mapping;
+        self.filters = FilterState::default();
+        self.selection.clear();
+        self.selected_edge = None;
+        self.focus = Focus::default();
+        self.isolated = None;
+        self.terminals = (None, None);
+        self.findings.clear();
+        self.communities = None;
+        self.impact = None;
+        self.curves.clear();
+        self.notes.clear();
+        self.frames = None;
+        self.undo.clear();
+        self.redo.clear();
+        let degrees = graphaxis_algo::centrality::degrees(&self.masks.view(&graph.topo));
+        self.graph = Some(graph);
+        if let Some(g) = &mut self.graph {
+            // El grado se calcula siempre: es el tamaño por defecto.
+            if g.nodes.data(metric::DEGREE).is_none() {
+                g.nodes.set_metric_int(metric::DEGREE, degrees.total);
+            }
+        }
+        self.graph_revision += 1;
+        self.touch();
+        self.dirty = false;
+    }
+
+    fn snapshot(&self) -> VisualSnapshot {
+        VisualSnapshot {
+            style: self.style.clone(),
+            filters: self.filters.clone(),
+            focus: self.focus.clone(),
+            selection: self.selection.clone(),
+            isolated: self.isolated.clone(),
+            dropped_nodes: self.masks.dropped_nodes.iter().collect(),
+            dropped_edges: self.masks.dropped_edges.iter().collect(),
+        }
+    }
+
+    fn restore(&mut self, s: VisualSnapshot) {
+        self.style = s.style;
+        self.filters = s.filters;
+        self.focus = s.focus;
+        self.selection = s.selection;
+        self.apply_filters();
+        self.set_isolated(s.isolated);
+        self.set_dropped(&s.dropped_nodes, &s.dropped_edges);
+    }
+
+    /// Guarda el estado visual actual antes de modificarlo.
+    pub fn checkpoint(&mut self) {
+        let s = self.snapshot();
+        if self.undo.last() != Some(&s) {
+            self.undo.push(s);
+            if self.undo.len() > MAX_UNDO {
+                self.undo.remove(0);
+            }
+        }
+        self.redo.clear();
+    }
+
+    pub fn undo(&mut self) -> bool {
+        let now = self.snapshot();
+        // Omite instantáneas idénticas al estado actual.
+        while let Some(s) = self.undo.pop() {
+            if s != now {
+                self.redo.push(now);
+                self.restore(s);
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn redo(&mut self) -> bool {
+        let Some(s) = self.redo.pop() else {
+            return false;
+        };
+        let now = self.snapshot();
+        self.undo.push(now);
+        self.restore(s);
+        true
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    /// Reevalúa los filtros sobre las máscaras.
+    pub fn apply_filters(&mut self) {
+        if let Some(g) = &self.graph {
+            filter::apply(g, &self.filters, &mut self.masks);
+        }
+        self.touch();
+    }
+
+    pub fn apply_timeline(&mut self) {
+        if let Some(t) = &mut self.timeline {
+            t.apply(&mut self.masks.time_edges);
+        }
+        self.version += 1;
+    }
+
+    pub fn set_isolated(&mut self, nodes: Option<Arc<Vec<u32>>>) {
+        match &nodes {
+            Some(n) => {
+                self.masks.isolated_nodes =
+                    BitSet::from_indices(self.masks.filter_nodes.len(), n.iter().copied());
+            }
+            None => self.masks.isolated_nodes.fill(),
+        }
+        self.isolated = nodes;
+        self.touch();
+    }
+
+    pub fn set_dropped(&mut self, nodes: &[u32], edges: &[u32]) {
+        self.masks.dropped_nodes =
+            BitSet::from_indices(self.masks.filter_nodes.len(), nodes.iter().copied());
+        self.masks.dropped_edges =
+            BitSet::from_indices(self.masks.filter_edges.len(), edges.iter().copied());
+        if nodes.is_empty() && edges.is_empty() {
+            self.impact = None;
+        }
+        self.touch();
+    }
+
+    pub fn has_drops(&self) -> bool {
+        self.masks.dropped_nodes.any() || self.masks.dropped_edges.any()
+    }
+
+    /// Limpia resaltados, aislamiento y caídas.
+    pub fn reset_view(&mut self) {
+        self.focus = Focus::default();
+        self.selection.clear();
+        self.selected_edge = None;
+        self.set_isolated(None);
+        self.set_dropped(&[], &[]);
+    }
+
+    /// Etiquetas de comunidad calculadas, si existen.
+    pub fn community_labels(&self) -> Option<Vec<i64>> {
+        match &**self.graph.as_ref()?.nodes.data(metric::COMMUNITY)? {
+            graphaxis_core::ColumnData::Int64(v) => Some(v.clone()),
+            _ => None,
+        }
+    }
+
+    /// Sustituye los hallazgos de los tipos indicados conservando los fijados.
+    pub fn replace_findings(
+        &mut self,
+        kinds: &[graphaxis_core::view::FindingKind],
+        new: Vec<Finding>,
+    ) {
+        self.findings
+            .retain(|f| f.pinned || !kinds.contains(&f.kind));
+        for f in new {
+            let known = self
+                .findings
+                .iter()
+                .any(|x| x.kind == f.kind && x.nodes == f.nodes && x.edges == f.edges);
+            if !known {
+                self.findings.push(f);
+            }
+        }
+    }
+
+    pub fn push_log(&mut self, e: LogEntry) {
+        if self.log.len() >= MAX_LOG {
+            self.log.drain(..MAX_LOG / 5);
+        }
+        self.log.push(e);
+    }
+}
+
+/// Segundos epoch actuales.
+pub fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}

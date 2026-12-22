@@ -1,0 +1,287 @@
+//! Estado visual serializable: estilo, filtros, marcadores y hallazgos.
+
+use serde::{Deserialize, Serialize};
+
+/// Nombres canónicos de las métricas que escriben los algoritmos.
+pub mod metric {
+    pub const DEGREE: &str = "degree";
+    pub const IN_DEGREE: &str = "in_degree";
+    pub const OUT_DEGREE: &str = "out_degree";
+    pub const STRENGTH: &str = "strength";
+    pub const IN_STRENGTH: &str = "in_strength";
+    pub const OUT_STRENGTH: &str = "out_strength";
+    pub const PAGERANK: &str = "pagerank";
+    pub const HUB: &str = "hub";
+    pub const AUTHORITY: &str = "authority";
+    pub const BETWEENNESS: &str = "betweenness";
+    pub const HARMONIC: &str = "harmonic";
+    pub const KCORE: &str = "kcore";
+    pub const CLUSTERING: &str = "clustering";
+    pub const TRIANGLES: &str = "triangles";
+    pub const COMMUNITY: &str = "community";
+    pub const WCC: &str = "component_weak";
+    pub const SCC: &str = "component_strong";
+    pub const ARTICULATION: &str = "articulation";
+    pub const PARTICIPATION: &str = "participation";
+    pub const PASS_THROUGH: &str = "pass_through_retention";
+    pub const OUTLIER: &str = "outlier_z";
+    pub const BRIDGE: &str = "bridge";
+    pub const FLOW: &str = "flow";
+    pub const MIN_CUT: &str = "min_cut";
+    pub const EDGE_OUTLIER: &str = "outlier_z";
+
+    /// Métricas cuyos valores son etiquetas y no magnitudes.
+    pub fn is_categorical(name: &str) -> bool {
+        matches!(
+            name,
+            COMMUNITY | WCC | SCC | ARTICULATION | BRIDGE | MIN_CUT
+        )
+    }
+}
+
+/// Idioma de la interfaz y de los informes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Lang {
+    #[default]
+    Es,
+    En,
+}
+
+impl Lang {
+    /// Elige entre el texto en español y en inglés.
+    #[inline]
+    pub fn t<'a>(self, es: &'a str, en: &'a str) -> &'a str {
+        match self {
+            Self::Es => es,
+            Self::En => en,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Palette {
+    /// Verde bosque de la suite.
+    #[default]
+    Forest,
+    /// Pizarra azulada.
+    Slate,
+    /// Ámbar a óxido.
+    Ember,
+    /// Divergente pizarra – neutro – óxido.
+    Diverging,
+}
+
+impl Palette {
+    pub const ALL: [Self; 4] = [Self::Forest, Self::Slate, Self::Ember, Self::Diverging];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Forest => "forest",
+            Self::Slate => "slate",
+            Self::Ember => "ember",
+            Self::Diverging => "diverging",
+        }
+    }
+
+    pub fn from_key(k: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|p| p.key() == k)
+    }
+
+    /// Color RGB para `t` en `[0, 1]`.
+    pub fn sample(self, t: f32) -> [u8; 3] {
+        let stops: &[[u8; 3]] = match self {
+            Self::Forest => &[[62, 74, 80], [43, 110, 92], [70, 165, 130], [196, 226, 208]],
+            Self::Slate => &[
+                [62, 70, 80],
+                [74, 107, 138],
+                [120, 156, 184],
+                [208, 222, 233],
+            ],
+            Self::Ember => &[[78, 70, 62], [154, 123, 79], [176, 98, 72], [226, 176, 150]],
+            Self::Diverging => &[
+                [74, 107, 138],
+                [140, 156, 168],
+                [176, 160, 140],
+                [176, 74, 72],
+            ],
+        };
+        let x = t.clamp(0.0, 1.0) * (stops.len() - 1) as f32;
+        let i = (x as usize).min(stops.len() - 2);
+        let f = x - i as f32;
+        std::array::from_fn(|c| {
+            (f32::from(stops[i][c]) * (1.0 - f) + f32::from(stops[i + 1][c]) * f).round() as u8
+        })
+    }
+}
+
+/// Colores para comunidades y categorías.
+pub const CATEGORY_COLORS: [[u8; 3]; 8] = [
+    [0x2B, 0x8A, 0x6B],
+    [0x4A, 0x6B, 0x8A],
+    [0x5C, 0x7A, 0x52],
+    [0x6E, 0x55, 0x7A],
+    [0x9A, 0x7B, 0x4F],
+    [0x8F, 0x56, 0x4A],
+    [0x58, 0x75, 0x73],
+    [0x64, 0x70, 0x7D],
+];
+
+/// Color categórico; a partir de ocho categorías varía la luminosidad.
+pub fn category_color(i: usize) -> [u8; 3] {
+    let base = CATEGORY_COLORS[i % 8];
+    let k = [1.0, 1.28, 0.74, 1.5][(i / 8) % 4];
+    base.map(|c| (f32::from(c) * k).min(235.0) as u8)
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LayoutKind {
+    #[default]
+    ForceAtlas2,
+    FruchtermanReingold,
+    Circular,
+    Radial,
+    Hierarchical,
+}
+
+impl LayoutKind {
+    pub const ALL: [Self; 5] = [
+        Self::ForceAtlas2,
+        Self::FruchtermanReingold,
+        Self::Circular,
+        Self::Radial,
+        Self::Hierarchical,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::ForceAtlas2 => "force_atlas2",
+            Self::FruchtermanReingold => "fruchterman_reingold",
+            Self::Circular => "circular",
+            Self::Radial => "radial",
+            Self::Hierarchical => "hierarchical",
+        }
+    }
+
+    pub fn from_key(k: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|p| p.key() == k)
+    }
+
+    pub fn is_physics(self) -> bool {
+        matches!(self, Self::ForceAtlas2 | Self::FruchtermanReingold)
+    }
+}
+
+/// Mapeo visual de atributos.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VisualStyle {
+    pub color_by: Option<String>,
+    pub size_by: Option<String>,
+    pub palette: Palette,
+    pub edge_opacity: f32,
+    pub node_scale: f32,
+    pub show_arrows: bool,
+    pub show_labels: bool,
+}
+
+impl Default for VisualStyle {
+    fn default() -> Self {
+        Self {
+            color_by: None,
+            size_by: Some(metric::DEGREE.into()),
+            palette: Palette::Forest,
+            edge_opacity: 0.45,
+            node_scale: 1.0,
+            show_arrows: true,
+            show_labels: true,
+        }
+    }
+}
+
+/// Condición sobre un atributo o métrica.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum AttrOp {
+    Range { min: f64, max: f64 },
+    OneOf { values: Vec<String> },
+    Contains { text: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AttrFilter {
+    /// `true` si se aplica a aristas en lugar de a nodos.
+    #[serde(default)]
+    pub on_edges: bool,
+    pub column: String,
+    #[serde(flatten)]
+    pub op: AttrOp,
+}
+
+/// Filtros dinámicos activos.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FilterState {
+    pub degree: Option<[f64; 2]>,
+    pub weight: Option<[f64; 2]>,
+    /// Comunidades visibles; vacío equivale a todas.
+    pub communities: Vec<i64>,
+    pub attributes: Vec<AttrFilter>,
+}
+
+impl FilterState {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CameraBookmark {
+    pub name: String,
+    pub center: [f32; 2],
+    pub zoom: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FindingKind {
+    Cycle,
+    PassThrough,
+    Broker,
+    NodeOutlier,
+    EdgeOutlier,
+    Articulation,
+    Bridge,
+    MinCut,
+}
+
+impl FindingKind {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Cycle => "cycle",
+            Self::PassThrough => "pass_through",
+            Self::Broker => "broker",
+            Self::NodeOutlier => "node_outlier",
+            Self::EdgeOutlier => "edge_outlier",
+            Self::Articulation => "articulation",
+            Self::Bridge => "bridge",
+            Self::MinCut => "min_cut",
+        }
+    }
+}
+
+/// Resultado de auditoría localizable en el lienzo.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Finding {
+    pub kind: FindingKind,
+    /// Severidad comparable dentro del mismo tipo.
+    pub score: f64,
+    /// Magnitudes relevantes, con claves neutras respecto al idioma.
+    pub details: Vec<(String, f64)>,
+    pub nodes: Vec<u32>,
+    pub edges: Vec<u32>,
+    #[serde(default)]
+    pub pinned: bool,
+}

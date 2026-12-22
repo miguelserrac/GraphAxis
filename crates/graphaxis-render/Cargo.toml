@@ -1,0 +1,23 @@
+[package]
+name = "graphaxis-render"
+description = "GraphAxis: renderizado GPU instanciado, cámara, picking espacial y exportación PNG"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+graphaxis-core.workspace = true
+egui.workspace = true
+egui-wgpu.workspace = true
+wgpu.workspace = true
+bytemuck.workspace = true
+png.workspace = true
+
+[dev-dependencies]
+pollster = "0.4"

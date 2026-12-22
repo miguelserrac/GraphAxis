@@ -1,0 +1,34 @@
+[package]
+name = "graphaxis-mcp"
+description = "GraphAxis: servidor MCP Streamable HTTP y puente stdio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lib]
+name = "graphaxis_mcp"
+
+[[bin]]
+name = "graphaxis-mcp"
+path = "src/bin/graphaxis-mcp.rs"
+
+[dependencies]
+graphaxis-core.workspace = true
+graphaxis-layout.workspace = true
+graphaxis-algo.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+axum.workspace = true
+tokio.workspace = true
+crossbeam-channel.workspace = true
+parking_lot.workspace = true
+ureq.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+winres = "0.1"

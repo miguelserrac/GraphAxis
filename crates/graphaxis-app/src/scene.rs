@@ -1,0 +1,341 @@
+//! Traduce el estado del grafo a instancias de GPU, leyenda y orden de etiquetas.
+
+use crate::theme::ALERT;
+use graphaxis_core::{
+    view::{category_color, metric, Palette},
+    BitSet, ColumnData, Graph,
+};
+use graphaxis_mcp::SharedGraphState;
+use graphaxis_render::scene::{edge_flag, node_flag, pack_rgba, EdgeInstance, NodeInstance, Scene};
+use std::{collections::HashMap, sync::Arc};
+
+/// Leyenda del mapeo de color activo.
+#[derive(Clone, Default)]
+pub enum Legend {
+    #[default]
+    None,
+    /// Valor, color y número de nodos, de mayor a menor.
+    Categories(Vec<(String, [u8; 3], usize)>),
+    /// Mínimo, valor central de la escala y máximo.
+    Ramp([f64; 3], Palette),
+}
+
+/// Exponente de la escala de color y tamaño: la raíz reparte mejor las
+/// distribuciones de cola larga habituales en redes.
+const GAMMA: f64 = 0.5;
+
+/// Color por nodo según una columna.
+pub struct Coloring {
+    colors: Vec<[u8; 3]>,
+    pub legend: Legend,
+}
+
+const NEUTRAL: [u8; 3] = [0x64, 0x70, 0x7D];
+const UNIFORM: [u8; 3] = [0x2B, 0x8A, 0x6B];
+
+fn by_category<K: std::hash::Hash + Eq + Ord + Clone>(
+    n: usize,
+    key: impl Fn(u32) -> Option<K>,
+    name: impl Fn(&K) -> String,
+    fixed: impl Fn(&K) -> Option<usize>,
+) -> Coloring {
+    let mut count: HashMap<K, usize> = HashMap::new();
+    for u in 0..n as u32 {
+        if let Some(k) = key(u) {
+            *count.entry(k).or_default() += 1;
+        }
+    }
+    let mut order: Vec<(K, usize)> = count.into_iter().collect();
+    order.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let color: HashMap<K, [u8; 3]> = order
+        .iter()
+        .enumerate()
+        .map(|(i, (k, _))| (k.clone(), category_color(fixed(k).unwrap_or(i))))
+        .collect();
+    Coloring {
+        colors: (0..n as u32)
+            .map(|u| key(u).map_or(NEUTRAL, |k| color[&k]))
+            .collect(),
+        legend: Legend::Categories(order.iter().map(|(k, c)| (name(k), color[k], *c)).collect()),
+    }
+}
+
+impl Coloring {
+    pub fn new(g: &Graph, column: Option<&str>, palette: Palette) -> Self {
+        let n = g.node_count();
+        let Some((name, c)) = column.and_then(|c| Some((c, g.nodes.data(c)?))) else {
+            return Self {
+                colors: vec![UNIFORM; n],
+                legend: Legend::None,
+            };
+        };
+        match &**c {
+            ColumnData::Text(t) => {
+                by_category(n, |u| t.get(u).map(str::to_owned), Clone::clone, |_| None)
+            }
+            ColumnData::Bool(b) => by_category(
+                n,
+                |u| Some(b.get(u)),
+                |k| if *k { "✓".into() } else { "–".into() },
+                |k| Some(if *k { 4 } else { 7 }),
+            ),
+            ColumnData::Int64(_) if metric::is_categorical(name) => by_category(
+                n,
+                |u| c.num(u).map(|x| x as i64).filter(|x| *x >= 0),
+                |k| format!("{k}"),
+                |k| usize::try_from(*k).ok(),
+            ),
+            _ => {
+                let Some((lo, hi)) = c.range() else {
+                    return Self::new(g, None, palette);
+                };
+                let gamma = if matches!(**c, ColumnData::Timestamp(_)) {
+                    1.0
+                } else {
+                    GAMMA
+                };
+                let span = if hi > lo { hi - lo } else { 1.0 };
+                let mid = lo + 0.5f64.powf(1.0 / gamma) * (hi - lo);
+                Self {
+                    colors: (0..n as u32)
+                        .map(|u| {
+                            c.num(u).map_or(NEUTRAL, |x| {
+                                palette.sample(((x - lo) / span).powf(gamma) as f32)
+                            })
+                        })
+                        .collect(),
+                    legend: Legend::Ramp([lo, mid, hi], palette),
+                }
+            }
+        }
+    }
+
+    pub fn packed(&self) -> Vec<u32> {
+        self.colors.iter().map(|&c| pack_rgba(c, 255)).collect()
+    }
+}
+
+/// Radio de mundo de cada nodo; el área es proporcional al valor.
+pub fn radii(g: &Graph, column: Option<&str>, scale: f32) -> Vec<f32> {
+    let n = g.node_count();
+    let base = 4.5 * scale;
+    let Some((c, (lo, hi))) = column
+        .and_then(|c| g.nodes.data(c))
+        .and_then(|c| Some((c, c.range()?)))
+        .filter(|(_, (lo, hi))| hi > lo)
+    else {
+        return vec![base * 1.4; n];
+    };
+    (0..n as u32)
+        .map(|u| {
+            let t = c.num(u).map_or(0.0, |x| ((x - lo) / (hi - lo)).powf(GAMMA));
+            base + t as f32 * 15.0 * scale
+        })
+        .collect()
+}
+
+/// Nodos de mayor a menor importancia para decidir qué etiquetas se muestran.
+pub fn ranking(g: &Graph, radii: &[f32]) -> Vec<u32> {
+    let mut o: Vec<u32> = (0..g.node_count() as u32).collect();
+    o.sort_by(|&a, &b| {
+        radii[b as usize]
+            .total_cmp(&radii[a as usize])
+            .then_with(|| g.topo.degree(b).cmp(&g.topo.degree(a)))
+            .then(a.cmp(&b))
+    });
+    o
+}
+
+/// Aristas paralelas o recíprocas: se dibujan curvas para no solaparse.
+pub fn curved_edges(g: &Graph) -> BitSet {
+    let t = &g.topo;
+    let mut seen: HashMap<(u32, u32), u32> = HashMap::with_capacity(g.edge_count());
+    for e in 0..g.edge_count() {
+        let (a, b) = (t.edge_sources[e], t.edge_targets[e]);
+        *seen.entry((a.min(b), a.max(b))).or_default() += 1;
+    }
+    BitSet::from_fn(g.edge_count(), |e| {
+        let (a, b) = (t.edge_sources[e], t.edge_targets[e]);
+        a != b && seen[&(a.min(b), a.max(b))] > 1
+    })
+}
+
+/// Genera la escena visible.
+pub fn build(
+    s: &SharedGraphState,
+    g: &Graph,
+    coloring: &Coloring,
+    radii: &Arc<Vec<f32>>,
+    curved: &BitSet,
+    version: u64,
+    dark: bool,
+) -> Scene {
+    let (n, m) = (g.node_count(), g.edge_count());
+    let selected = BitSet::from_indices(n, s.selection.iter().copied());
+    let focus_n = BitSet::from_indices(n, s.focus.nodes.iter().copied());
+    let mut focus_e = BitSet::from_indices(m, s.focus.edges.iter().copied());
+    if let Some(e) = s.selected_edge {
+        focus_e.insert(e);
+    }
+    let blast = match &s.impact {
+        Some(i) if s.has_drops() => BitSet::from_indices(n, i.blast_radius.iter().copied()),
+        _ => BitSet::new(n),
+    };
+    let focusing = !s.focus.is_empty();
+    let picking = !focusing && !s.selection.is_empty();
+    let accent = if dark {
+        [0x55, 0xB5, 0x94]
+    } else {
+        [0x0F, 0x6B, 0x50]
+    };
+    let neutral = if dark {
+        [0x6B, 0x78, 0x86]
+    } else {
+        [0x7D, 0x89, 0x97]
+    };
+    let alert = [ALERT.r(), ALERT.g(), ALERT.b()];
+
+    let mut nodes = Vec::with_capacity(n);
+    let mut front = Vec::new();
+    for u in 0..n as u32 {
+        if !s.masks.is_node_visible(u) {
+            continue;
+        }
+        let mut color = coloring.colors[u as usize];
+        let (mut flags, mut alpha) = (0, 255);
+        if s.masks.dropped_nodes.get(u) {
+            flags |= node_flag::GHOST | node_flag::ALERT;
+            color = alert;
+        } else if blast.get(u) {
+            flags |= node_flag::ALERT;
+        }
+        if selected.get(u) {
+            flags |= node_flag::SELECTED;
+        }
+        if focus_n.get(u) {
+            flags |= node_flag::FOCUS;
+        } else if focusing && !selected.get(u) {
+            alpha = 38;
+        }
+        let inst = NodeInstance {
+            id: u,
+            color: pack_rgba(color, alpha),
+            flags,
+        };
+        if flags == 0 {
+            nodes.push(inst);
+        } else {
+            front.push(inst);
+        }
+    }
+    nodes.append(&mut front);
+
+    let t = &g.topo;
+    let (lo, hi) = t
+        .edge_weights
+        .iter()
+        .fold((f32::MAX, f32::MIN), |(a, b), &w| (a.min(w), b.max(w)));
+    let span = (hi - lo).max(f32::MIN_POSITIVE);
+    let directed = if t.directed { edge_flag::DIRECTED } else { 0 };
+    let mut edges = Vec::with_capacity(m);
+    let mut top = Vec::new();
+    for e in 0..m as u32 {
+        if !s.masks.is_edge_visible(t, e) {
+            continue;
+        }
+        let i = e as usize;
+        let (a, b) = (t.edge_sources[i], t.edge_targets[i]);
+        let k = if hi > lo {
+            ((t.edge_weights[i] - lo) / span).sqrt()
+        } else {
+            0.2
+        };
+        let mut width = 0.7 + 2.3 * k;
+        let mut flags = directed | if curved.get(e) { edge_flag::CURVED } else { 0 };
+        let (ca, cb) = (coloring.colors[a as usize], coloring.colors[b as usize]);
+        // Las aristas internas heredan el color del grupo; el resto es neutro.
+        let mut color = if ca == cb { ca } else { neutral };
+        let mut alpha = 255;
+        let dropped = s.masks.dropped_edges.get(e)
+            || s.masks.dropped_nodes.get(a)
+            || s.masks.dropped_nodes.get(b);
+        let lit = focus_e.get(e) || (picking && (selected.get(a) || selected.get(b)));
+        if dropped {
+            color = alert;
+            alpha = 170;
+            flags |= edge_flag::DASHED;
+        } else if lit {
+            color = accent;
+            flags |= edge_flag::FOCUS;
+            alpha = if focus_e.get(e) { 235 } else { 190 };
+            width = width.max(1.3);
+        } else if focusing {
+            alpha = 26;
+        } else if picking {
+            alpha = 110;
+        }
+        let inst = EdgeInstance::new(a, b, pack_rgba(color, alpha), width, flags);
+        if lit || dropped {
+            top.push(inst);
+        } else {
+            edges.push(inst);
+        }
+    }
+    edges.append(&mut top);
+    let mut scene = Scene {
+        version,
+        nodes,
+        radii: radii.clone(),
+        ..Default::default()
+    };
+    scene.set_edges(edges);
+    scene
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use graphaxis_core::{demos::Demo, io::Mapping, project::Source};
+
+    #[test]
+    fn scene_follows_masks_focus_and_drops() {
+        let mut s = SharedGraphState::default();
+        s.load(Demo::Fraud.build(), Source::Embedded, Mapping::default());
+        let g = s.graph.clone().unwrap();
+        let r = Arc::new(radii(&g, Some("degree"), 1.0));
+        let c = Coloring::new(&g, s.style.color_by.as_deref(), s.style.palette);
+        assert!(matches!(c.legend, Legend::Categories(_)));
+        let curved = curved_edges(&g);
+        let all = build(&s, &g, &c, &r, &curved, 1, true);
+        assert_eq!(
+            (all.nodes.len(), all.edges.len()),
+            (g.node_count(), g.edge_count())
+        );
+
+        s.set_dropped(&[0], &[]);
+        s.focus.nodes = vec![1, 2];
+        let f = build(&s, &g, &c, &r, &curved, 2, true);
+        let flags = |u| f.nodes.iter().find(|x| x.id == u).unwrap().flags;
+        assert_ne!(flags(0) & node_flag::GHOST, 0);
+        assert_ne!(flags(1) & node_flag::FOCUS, 0);
+
+        s.set_isolated(Some(Arc::new(vec![1, 2, 3])));
+        assert_eq!(build(&s, &g, &c, &r, &curved, 3, true).nodes.len(), 3);
+    }
+
+    #[test]
+    fn ramp_and_radii_grow_with_the_value() {
+        let g = Demo::SupplyChain.build();
+        let mut g = g;
+        let n = g.node_count();
+        g.nodes
+            .set_metric("pagerank", (0..n).map(|i| i as f64).collect());
+        let r = radii(&g, Some("pagerank"), 1.0);
+        assert!(r.windows(2).all(|w| w[1] > w[0]));
+        assert_eq!(ranking(&g, &r)[0] as usize, n - 1);
+        let c = Coloring::new(&g, Some("pagerank"), Palette::Forest);
+        assert!(
+            matches!(c.legend, Legend::Ramp([lo, _, hi], _) if lo == 0.0 && hi == (n - 1) as f64)
+        );
+    }
+}

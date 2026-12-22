@@ -1,0 +1,268 @@
+struct Globals {
+    center: vec2<f32>,
+    // Tamaño del lienzo en píxeles físicos.
+    viewport: vec2<f32>,
+    // Píxeles físicos por unidad de mundo.
+    scale: f32,
+    // Píxeles físicos por punto lógico.
+    ppp: f32,
+    edge_alpha: f32,
+    srgb_target: f32,
+    border: vec4<f32>,
+    accent: vec4<f32>,
+    alert: vec4<f32>,
+    background: vec4<f32>,
+    grid: vec4<f32>,
+}
+
+@group(0) @binding(0) var<uniform> g: Globals;
+@group(0) @binding(1) var<storage, read> positions: array<vec2<f32>>;
+@group(0) @binding(2) var<storage, read> radii: array<f32>;
+
+const EDGE_CURVED: u32 = 256u;
+const EDGE_DASHED: u32 = 512u;
+const EDGE_DIRECTED: u32 = 1024u;
+const EDGE_FOCUS: u32 = 2048u;
+
+const NODE_SELECTED: u32 = 1u;
+const NODE_FOCUS: u32 = 2u;
+const NODE_ALERT: u32 = 4u;
+const NODE_GHOST: u32 = 8u;
+
+fn to_px(p: vec2<f32>) -> vec2<f32> {
+    return (p - g.center) * g.scale;
+}
+
+fn to_clip(px: vec2<f32>) -> vec4<f32> {
+    let n = px / (g.viewport * 0.5);
+    return vec4<f32>(n.x, -n.y, 0.0, 1.0);
+}
+
+fn radius_px(id: u32) -> f32 {
+    return clamp(radii[id] * g.scale, 1.1 * g.ppp, 64.0 * g.ppp);
+}
+
+// Color premultiplicado, convertido a lineal si el destino es sRGB.
+fn emit(rgb: vec3<f32>, a: f32) -> vec4<f32> {
+    var c = rgb;
+    if g.srgb_target > 0.5 {
+        c = select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
+    }
+    return vec4<f32>(c * a, a);
+}
+
+// ---- Fondo -----------------------------------------------------------------
+
+struct BgOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) px: vec2<f32>,
+}
+
+@vertex
+fn vs_background(@builtin(vertex_index) i: u32) -> BgOut {
+    let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0;
+    var o: BgOut;
+    o.pos = vec4<f32>(p, 0.0, 1.0);
+    o.px = vec2<f32>(p.x, -p.y) * g.viewport * 0.5;
+    return o;
+}
+
+@fragment
+fn fs_background(in: BgOut) -> @location(0) vec4<f32> {
+    // El paso de la retícula se mantiene entre 24 y 48 puntos a cualquier zoom.
+    let base = 32.0 * g.scale;
+    let level = floor(log2(base / (24.0 * g.ppp)));
+    let step_px = base / exp2(level);
+    let world_px = in.px + g.center * g.scale;
+    let cell = (fract(world_px / step_px + 0.5) - 0.5) * step_px;
+    let dot = 1.0 - smoothstep(0.5 * g.ppp, 1.1 * g.ppp, length(cell));
+    return emit(mix(g.background.rgb, g.grid.rgb, dot * g.grid.a), 1.0);
+}
+
+// ---- Aristas ---------------------------------------------------------------
+
+struct EdgeIn {
+    @location(0) src: u32,
+    @location(1) dst: u32,
+    @location(2) color: u32,
+    // Bits 0–7: grosor en 1/16 de punto. Resto: indicadores.
+    @location(3) style: u32,
+}
+
+struct EdgeOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) color: vec4<f32>,
+    // x: distancia al eje, y: recorrido, z: semigrosor, w: discontinua.
+    @location(1) @interpolate(linear) line: vec4<f32>,
+}
+
+fn control(a: vec2<f32>, b: vec2<f32>, style: u32) -> vec2<f32> {
+    let mid = (a + b) * 0.5;
+    if (style & EDGE_CURVED) == 0u {
+        return mid;
+    }
+    let d = b - a;
+    return mid + vec2<f32>(d.y, -d.x) * 0.14;
+}
+
+fn half_width(style: u32) -> f32 {
+    return f32(style & 255u) / 32.0 * g.ppp * clamp(sqrt(g.scale / g.ppp), 0.55, 2.2);
+}
+
+@vertex
+fn vs_edge(e: EdgeIn, @builtin(vertex_index) vi: u32) -> EdgeOut {
+    var o: EdgeOut;
+    let a = to_px(positions[e.src]);
+    let b = to_px(positions[e.dst]);
+    let len = max(distance(a, b), 1e-3);
+    var t = f32(vi >> 1u);
+    let side = f32(vi & 1u) * 2.0 - 1.0;
+    let c = control(a, b, e.style);
+    if (e.style & EDGE_CURVED) != 0u {
+        t = t / 10.0;
+    }
+    let p = mix(mix(a, c, t), mix(c, b, t), t);
+    let dir = mix(c - a, b - c, t);
+    let tangent = dir / max(length(dir), 1e-3);
+    let normal = vec2<f32>(-tangent.y, tangent.x);
+    let hw = half_width(e.style);
+    // Por debajo de un píxel se conserva el ancho y se reduce la opacidad.
+    let drawn = max(hw, 0.5);
+    let reach = drawn + 1.0;
+    o.pos = to_clip(p + normal * side * reach);
+    o.color = unpack4x8unorm(e.color);
+    o.color.a *= min(hw / drawn, 1.0);
+    if (e.style & EDGE_FOCUS) == 0u {
+        o.color.a *= g.edge_alpha;
+    }
+    o.line = vec4<f32>(side * reach, t * len, drawn, f32((e.style & EDGE_DASHED) != 0u));
+    // Fuera del lienzo: descarta la instancia sin rasterizarla.
+    let lim = g.viewport * 0.5 + 8.0 + len * 0.15 * f32((e.style & EDGE_CURVED) != 0u);
+    if max(a.x, b.x) < -lim.x || min(a.x, b.x) > lim.x || max(a.y, b.y) < -lim.y || min(a.y, b.y) > lim.y {
+        o.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    }
+    return o;
+}
+
+@fragment
+fn fs_edge(in: EdgeOut) -> @location(0) vec4<f32> {
+    var a = 1.0 - smoothstep(in.line.z - 0.5, in.line.z + 0.5, abs(in.line.x));
+    if in.line.w > 0.5 {
+        let period = 9.0 * g.ppp;
+        let d = abs(fract(in.line.y / period) - 0.5) * period;
+        a *= 1.0 - smoothstep(period * 0.3 - 0.5, period * 0.3 + 0.5, d);
+    }
+    return emit(in.color.rgb, in.color.a * a);
+}
+
+@vertex
+fn vs_arrow(e: EdgeIn, @builtin(vertex_index) vi: u32) -> EdgeOut {
+    var o: EdgeOut;
+    o.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    o.line = vec4<f32>(0.0, 0.0, 1.0, 0.0);
+    o.color = unpack4x8unorm(e.color);
+    if (e.style & EDGE_FOCUS) == 0u {
+        o.color.a *= min(g.edge_alpha * 1.5, 1.0);
+    }
+    let a = to_px(positions[e.src]);
+    let b = to_px(positions[e.dst]);
+    let c = control(a, b, e.style);
+    let rb = radius_px(e.dst) + 1.5 * g.ppp;
+    let size = clamp(half_width(e.style) * 4.0 + 3.0 * g.ppp, 4.0 * g.ppp, 13.0 * g.ppp);
+    if (e.style & EDGE_DIRECTED) == 0u || distance(a, b) < rb + size * 2.0 {
+        return o;
+    }
+    let dir = normalize(b - c);
+    let n = vec2<f32>(-dir.y, dir.x);
+    let tip = b - dir * rb;
+    var p = tip;
+    if vi == 1u {
+        p = tip - dir * size + n * size * 0.42;
+    } else if vi == 2u {
+        p = tip - dir * size - n * size * 0.42;
+    }
+    o.pos = to_clip(p);
+    return o;
+}
+
+@fragment
+fn fs_arrow(in: EdgeOut) -> @location(0) vec4<f32> {
+    return emit(in.color.rgb, in.color.a);
+}
+
+// ---- Nodos -----------------------------------------------------------------
+
+struct NodeOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) @interpolate(flat) color: vec4<f32>,
+    @location(1) offset: vec2<f32>,
+    @location(2) @interpolate(flat) radius: f32,
+    @location(3) @interpolate(flat) flags: u32,
+}
+
+@vertex
+fn vs_node(
+    @location(0) id: u32,
+    @location(1) color: u32,
+    @location(2) flags: u32,
+    @builtin(vertex_index) vi: u32,
+) -> NodeOut {
+    var o: NodeOut;
+    let r = radius_px(id);
+    var pad = 1.5;
+    if (flags & (NODE_SELECTED | NODE_FOCUS | NODE_ALERT)) != 0u {
+        pad = 9.0 * g.ppp;
+    }
+    let corner = vec2<f32>(f32(vi & 1u), f32(vi >> 1u)) * 2.0 - 1.0;
+    o.offset = corner * (r + pad);
+    o.pos = to_clip(to_px(positions[id]) + o.offset);
+    o.color = unpack4x8unorm(color);
+    o.radius = r;
+    o.flags = flags;
+    return o;
+}
+
+fn ring(d: f32, at: f32, half: f32) -> f32 {
+    return 1.0 - smoothstep(half - 0.5, half + 0.5, abs(d - at));
+}
+
+fn over(dst: vec4<f32>, rgb: vec3<f32>, a: f32) -> vec4<f32> {
+    let out_a = a + dst.a * (1.0 - a);
+    if out_a <= 0.0 {
+        return vec4<f32>(0.0);
+    }
+    return vec4<f32>((rgb * a + dst.rgb * dst.a * (1.0 - a)) / out_a, out_a);
+}
+
+@fragment
+fn fs_node(in: NodeOut) -> @location(0) vec4<f32> {
+    let d = length(in.offset);
+    let r = in.radius;
+    let p = g.ppp;
+    let inside = 1.0 - smoothstep(r - 0.5, r + 0.5, d);
+    var c = vec4<f32>(0.0);
+    if (in.flags & NODE_FOCUS) != 0u {
+        let glow = 1.0 - smoothstep(r, r + 8.0 * p, d);
+        c = over(c, g.accent.rgb, glow * glow * 0.55);
+    }
+    if (in.flags & NODE_GHOST) != 0u {
+        c = over(c, g.background.rgb, inside * 0.75);
+        c = over(c, g.alert.rgb, ring(d, r - 0.75 * p, 0.75 * p) * 0.9);
+        let q = abs(in.offset);
+        let cross = 1.0 - smoothstep(0.6 * p, 0.6 * p + 1.0, abs(q.x - q.y) * 0.7071);
+        c = over(c, g.alert.rgb, cross * step(d, r * 0.72) * 0.9);
+    } else {
+        c = over(c, in.color.rgb, inside * in.color.a);
+        // El borde fino desaparece en nodos diminutos para no comerse el color.
+        let bw = min(0.55 * p, r * 0.16);
+        let edge = ring(d, r - bw, bw) * smoothstep(3.0 * p, 5.0 * p, r);
+        c = over(c, g.border.rgb, edge * in.color.a * g.border.a);
+    }
+    if (in.flags & NODE_ALERT) != 0u {
+        c = over(c, g.alert.rgb, ring(d, r + 2.6 * p, 0.8 * p));
+    }
+    if (in.flags & NODE_SELECTED) != 0u {
+        c = over(c, g.accent.rgb, ring(d, r + 5.0 * p, 0.9 * p));
+    }
+    return emit(c.rgb, c.a);
+}

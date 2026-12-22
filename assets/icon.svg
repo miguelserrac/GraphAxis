@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>GraphAxis</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0B3D2E"/>
+      <stop offset="1" stop-color="#06241B"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="54" fill="url(#bg)"/>
+  <path d="M48 42V212H218" fill="none" stroke="#E8F2EE" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity=".32"/>
+  <g stroke="#E8F2EE" stroke-width="10" stroke-linecap="round">
+      <path d="M84 178L117.0 106.8"/>
+      <path d="M136 66L178.8 125.2"/>
+      <path d="M204 160L126.5 171.6"/>
+      <path d="M136 66L140 136" stroke-width="7" opacity=".6"/>
+  </g>
+  <g fill="#E8F2EE">
+      <path d="M125.5 88.7L128.0 116.3L102.7 104.6Z"/>
+      <path d="M190.5 141.4L165.2 130.1L187.7 113.8Z"/>
+      <path d="M106.7 174.6L128.4 157.3L132.5 184.8Z"/>
+      <circle cx="84" cy="178" r="18"/>
+      <circle cx="136" cy="66" r="20"/>
+      <circle cx="204" cy="160" r="18"/>
+      <circle cx="140" cy="136" r="13"/>
+  </g>
+</svg>

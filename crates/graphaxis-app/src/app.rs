@@ -1,0 +1,1527 @@
+//! Estado de la aplicación, tareas en segundo plano y bucle de fotogramas.
+
+use crate::{
+    dialogs::{Dialog, ImportDraft},
+    export::Format,
+    names,
+    palette::PaletteState,
+    panels::{drawer::TableState, left::LeftTab},
+    scene::{self, Coloring, Legend},
+    settings::Settings,
+    theme::Tokens,
+};
+use egui::{Context, Key, KeyboardShortcut, Modifiers, ViewportCommand};
+use graphaxis_algo::{
+    anomaly::{BrokerParams, CycleParams, PassThroughParams},
+    centrality::DEFAULT_PIVOTS,
+    community::{self, Method},
+    paths::{ego_network, Direction, Path as GraphPath},
+    report::fmt_num,
+    resilience::CurveParams,
+    AlgoError, Task,
+};
+use graphaxis_core::{
+    demos::Demo,
+    io::{self, Imported, Mapping, RawTable},
+    project::{load_source, Loaded, Project, Snapshot, Source, SCHEMA_VERSION},
+    view::{metric, AttrFilter, CameraBookmark, Finding, FindingKind, Lang, LayoutKind},
+    BitSet, ColumnData, Graph,
+};
+use graphaxis_layout::{
+    force::{initial_positions, ForceKind},
+    structural, LayoutEngine,
+};
+use graphaxis_mcp::{
+    jobs, Hub, Job, JobInput, JobOutput, McpConfig, McpServer, Shared, SharedGraphState,
+    VisualCommand,
+};
+use graphaxis_render::{camera, Camera, GraphRenderer, Scene, SpatialGrid};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+/// Orden ejecutable desde menús, atajos o la paleta.
+#[derive(Clone, Debug)]
+pub enum Cmd {
+    Import,
+    Open,
+    OpenPath(PathBuf),
+    Save,
+    SaveAs,
+    Export,
+    Demo(Demo),
+    Undo,
+    Redo,
+    Fit,
+    TogglePhysics,
+    Escape,
+    ResetView,
+    ToggleTheme,
+    SetLang(Lang),
+    Settings,
+    Mcp,
+    Palette,
+    Layout(LayoutKind),
+    Run(Job),
+    /// Aísla la red de vecinos de la selección a la distancia indicada.
+    Ego(u32),
+    ShowAll,
+    Simulate,
+    RestoreDrops,
+    Bookmark,
+    ToggleInspector,
+    ToggleDrawer,
+    /// Selecciona un nodo y vuela hasta él.
+    Go(u32),
+    SetSource,
+    SetTarget,
+}
+
+/// Qué hacer con el archivo elegido en un diálogo del sistema.
+pub enum Pick {
+    Import,
+    NodeTable,
+    Open,
+    SaveAs,
+    Export(Format),
+}
+
+pub enum Event {
+    Picked(Pick, PathBuf),
+    /// Tablas leídas, a falta de asignar columnas.
+    Tables(Box<ImportDraft>),
+    NodeTable(PathBuf, RawTable),
+    GraphReady(Box<Graph>, Source, Mapping),
+    ProjectReady(Box<Loaded>, PathBuf),
+    Saved(PathBuf, u64),
+    Exported(PathBuf),
+    LayoutReady(u64, Vec<[f32; 2]>),
+    Job(&'static str, Job, Result<Box<JobOutput>, AlgoError>),
+    /// Operación fallida; la clave libera el trabajo asociado.
+    Failed(&'static str, String),
+}
+
+pub struct Running {
+    pub key: &'static str,
+    pub task: Arc<Task>,
+    pub start: Instant,
+}
+
+pub struct Notice {
+    pub text: String,
+    pub at: Instant,
+    pub mcp: bool,
+    pub error: bool,
+}
+
+/// Acción aplazada hasta resolver los cambios sin guardar.
+#[derive(Clone, Debug)]
+pub enum Pending {
+    Cmd(Cmd),
+    Quit,
+}
+
+/// Parámetros editables de los algoritmos.
+pub struct Forms {
+    pub damping: f64,
+    pub pivots: usize,
+    pub method: Method,
+    pub resolution: f64,
+    pub weighted: bool,
+    pub k: usize,
+    pub cycles: CycleParams,
+    pub pass: PassThroughParams,
+    pub brokers: BrokerParams,
+    pub z: f64,
+    pub curve: CurveParams,
+    pub radial_metric: String,
+    pub bookmark: String,
+}
+
+impl Default for Forms {
+    fn default() -> Self {
+        Self {
+            damping: 0.85,
+            pivots: DEFAULT_PIVOTS,
+            method: Method::Leiden,
+            resolution: 1.0,
+            weighted: false,
+            k: 1,
+            cycles: CycleParams::default(),
+            pass: PassThroughParams::default(),
+            brokers: BrokerParams::default(),
+            z: 3.5,
+            curve: CurveParams::default(),
+            radial_metric: metric::DEGREE.into(),
+            bookmark: String::new(),
+        }
+    }
+}
+
+/// Mapeo visual derivado de columnas; se recalcula solo si cambian.
+struct Mapped {
+    key: (u64, usize, Option<String>, Option<String>, String, u32),
+    coloring: Coloring,
+}
+
+/// Nodos y aristas caídos y extremos del flujo del último impacto pedido.
+type ImpactKey = (Vec<u32>, Vec<u32>, (Option<u32>, Option<u32>));
+
+pub struct App {
+    pub ctx: Context,
+    pub shared: Shared,
+    pub hub: Hub,
+    commands: crossbeam_channel::Receiver<VisualCommand>,
+    pub settings: Settings,
+    saved_settings: Settings,
+    pub mcp: McpConfig,
+    pub server: Option<McpServer>,
+    pub server_error: Option<String>,
+
+    pub engine: Option<LayoutEngine>,
+    revision: u64,
+    pub positions: Arc<Vec<[f32; 2]>>,
+    spare: Arc<Vec<[f32; 2]>>,
+    pub position_version: u64,
+    seen_frame: usize,
+    pub scene: Arc<Scene>,
+    scene_key: (u64, bool),
+    mapped: Option<Mapped>,
+    pub radii: Arc<Vec<f32>>,
+    pub ranking: Vec<u32>,
+    pub curved: BitSet,
+    pub camera: Camera,
+    /// La cámara sigue al layout hasta que el usuario la mueve.
+    pub auto_fit: bool,
+    pub canvas: [f32; 2],
+    pub grid: SpatialGrid,
+    grid_version: (u64, u64),
+    pub hover: Option<u32>,
+    active: (BitSet, BitSet),
+    community_ptr: usize,
+    impact_key: ImpactKey,
+
+    events: crossbeam_channel::Receiver<Event>,
+    pub tx: crossbeam_channel::Sender<Event>,
+    pub running: Vec<Running>,
+    /// Duración del último cálculo correcto de cada algoritmo.
+    pub done: HashMap<&'static str, f64>,
+    pub paths: Vec<GraphPath>,
+    pub flow: Option<(f64, usize)>,
+    pub notices: Vec<Notice>,
+    pub forms: Forms,
+    pub bookmarks: Vec<CameraBookmark>,
+    pub project_path: Option<PathBuf>,
+
+    pub dialog: Option<Dialog>,
+    pub palette: PaletteState,
+    pub left_tab: LeftTab,
+    pub table: TableState,
+    pub new_filter: Option<AttrFilter>,
+    /// Hay un gesto de edición en curso ya guardado en el historial.
+    gesture: bool,
+    pub frame_ms: f32,
+    pub memory: (Instant, usize),
+    pub gpu: egui_wgpu::RenderState,
+    pub backend: String,
+    pub icon: egui::TextureHandle,
+    quitting: bool,
+}
+
+/// Duración visible de un aviso.
+const NOTICE: Duration = Duration::from_secs(6);
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>, open: Option<PathBuf>) -> Result<Self, String> {
+        let ctx = cc.egui_ctx.clone();
+        crate::theme::install(&ctx);
+        let gpu = cc
+            .wgpu_render_state
+            .clone()
+            .ok_or("No hay un adaptador gráfico compatible / No compatible graphics adapter")?;
+        gpu.renderer
+            .write()
+            .callback_resources
+            .insert(GraphRenderer::new(&gpu.device, gpu.target_format));
+        let info = gpu.adapter.get_info();
+        let backend = match info.backend {
+            wgpu::Backend::Dx12 => "DX12",
+            wgpu::Backend::Vulkan => "Vulkan",
+            wgpu::Backend::Metal => "Metal",
+            wgpu::Backend::Gl => "OpenGL",
+            _ => "wgpu",
+        };
+        let settings = Settings::load();
+        let (tx, events) = crossbeam_channel::unbounded();
+        let (vtx, commands) = crossbeam_channel::unbounded();
+        let shared = SharedGraphState::new_shared();
+        {
+            let mut s = shared.write();
+            s.lang = settings.lang;
+            s.seed = settings.seed;
+        }
+        let repaint = ctx.clone();
+        let hub = Hub {
+            state: shared.clone(),
+            commands: vtx,
+            repaint: Arc::new(move || repaint.request_repaint()),
+        };
+        let png = include_bytes!("../../../assets/icon.png");
+        let icon = crate::load_png(png).unwrap_or_default();
+        let size = [icon.width as usize, icon.height as usize];
+        let image = if icon.rgba.is_empty() {
+            egui::ColorImage::filled([1, 1], egui::Color32::TRANSPARENT)
+        } else {
+            egui::ColorImage::from_rgba_unmultiplied(size, &icon.rgba)
+        };
+        let icon = ctx.load_texture("icon", image, egui::TextureOptions::LINEAR);
+        let mut app = Self {
+            shared,
+            hub,
+            commands,
+            saved_settings: settings.clone(),
+            settings,
+            mcp: McpConfig::load(),
+            server: None,
+            server_error: None,
+            engine: None,
+            revision: 0,
+            positions: Arc::default(),
+            spare: Arc::default(),
+            position_version: 0,
+            seen_frame: usize::MAX,
+            scene: Arc::default(),
+            scene_key: (u64::MAX, true),
+            mapped: None,
+            radii: Arc::default(),
+            ranking: Vec::new(),
+            curved: BitSet::default(),
+            camera: Camera::default(),
+            auto_fit: true,
+            canvas: [800.0, 600.0],
+            grid: SpatialGrid::default(),
+            grid_version: (u64::MAX, u64::MAX),
+            hover: None,
+            active: Default::default(),
+            community_ptr: 0,
+            impact_key: Default::default(),
+            events,
+            tx,
+            running: Vec::new(),
+            done: HashMap::new(),
+            paths: Vec::new(),
+            flow: None,
+            notices: Vec::new(),
+            forms: Forms::default(),
+            bookmarks: Vec::new(),
+            project_path: None,
+            dialog: None,
+            palette: PaletteState::default(),
+            left_tab: LeftTab::Data,
+            table: TableState::default(),
+            new_filter: None,
+            gesture: false,
+            frame_ms: 16.7,
+            memory: (Instant::now(), 0),
+            gpu,
+            backend: backend.into(),
+            icon,
+            quitting: false,
+            ctx,
+        };
+        app.apply_theme();
+        app.ctx.set_zoom_factor(app.settings.scale);
+        app.restart_server();
+        if let Some(p) = open {
+            app.open_path(&p);
+        }
+        Ok(app)
+    }
+
+    pub fn apply_theme(&self) {
+        self.ctx.set_theme(if self.settings.dark {
+            egui::Theme::Dark
+        } else {
+            egui::Theme::Light
+        });
+    }
+
+    /// Aplica la configuración MCP actual, deteniendo antes el servidor previo.
+    pub fn restart_server(&mut self) {
+        self.server = None;
+        self.server_error = None;
+        if self.mcp.enabled {
+            match McpServer::start(&self.mcp, self.hub.clone()) {
+                Ok(s) => self.server = Some(s),
+                Err(e) => self.server_error = Some(e),
+            }
+        }
+    }
+
+    pub fn lang(&self) -> Lang {
+        self.settings.lang
+    }
+
+    pub fn t<'a>(&self, es: &'a str, en: &'a str) -> &'a str {
+        self.settings.lang.t(es, en)
+    }
+
+    pub fn notify(&mut self, text: impl Into<String>) {
+        self.push_notice(text.into(), false, false);
+    }
+
+    pub fn error(&mut self, text: impl Into<String>) {
+        self.push_notice(text.into(), false, true);
+    }
+
+    fn push_notice(&mut self, text: String, mcp: bool, error: bool) {
+        self.notices.retain(|n| n.text != text);
+        self.notices.push(Notice {
+            text,
+            at: Instant::now(),
+            mcp,
+            error,
+        });
+        if self.notices.len() > 3 {
+            self.notices.remove(0);
+        }
+    }
+
+    /// Guarda un punto de deshacer una sola vez por gesto del ratón.
+    pub fn edit(&mut self, s: &mut SharedGraphState) {
+        if !self.gesture {
+            s.checkpoint();
+            self.gesture = true;
+        }
+    }
+
+    // --- Trabajo en segundo plano -----------------------------------------
+
+    /// Ejecuta `f` en otro hilo y entrega su evento a la interfaz.
+    pub fn spawn(&self, key: &'static str, f: impl FnOnce() -> Option<Event> + Send + 'static) {
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+            let e = r.unwrap_or_else(|_| {
+                Some(Event::Failed(key, "Error interno / Internal error".into()))
+            });
+            if let Some(e) = e {
+                // Si la ventana ya se cerró no queda nadie a quien informar.
+                let _ = tx.send(e);
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn is_running(&self, key: &str) -> bool {
+        self.running.iter().any(|r| r.key == key)
+    }
+
+    /// Lanza un algoritmo con progreso y cancelación.
+    pub fn run(&mut self, s: &SharedGraphState, job: Job) {
+        let (key, _) = names::job(&job, self.lang());
+        if self.is_running(key) {
+            return;
+        }
+        let Some(input) = JobInput::capture(s) else {
+            self.error(self.t(
+                "Abre o importa un grafo primero",
+                "Open or import a graph first",
+            ));
+            return;
+        };
+        let task = Arc::new(Task::default());
+        self.running.push(Running {
+            key,
+            task: task.clone(),
+            start: Instant::now(),
+        });
+        self.spawn(key, move || {
+            let r = jobs::execute(&job, &input, &task).map(Box::new);
+            Some(Event::Job(key, job, r))
+        });
+    }
+
+    fn finish_job(
+        &mut self,
+        s: &mut SharedGraphState,
+        key: &'static str,
+        job: Job,
+        r: Result<Box<JobOutput>, AlgoError>,
+    ) {
+        self.running.retain(|r| r.key != key);
+        let l = self.lang();
+        let out = match r {
+            Ok(o) => o,
+            Err(AlgoError::Cancelled) => {
+                self.notify(l.t("Cálculo cancelado", "Calculation cancelled"));
+                return;
+            }
+            Err(e) => {
+                self.error(e.text(l));
+                return;
+            }
+        };
+        if !jobs::apply(s, &out) {
+            return;
+        }
+        self.done.insert(key, out.millis);
+        let name = names::job(&job, l).1;
+        let size_by = |s: &mut SharedGraphState, c: &str| {
+            s.checkpoint();
+            s.style.size_by = Some(c.into());
+            s.touch();
+        };
+        match &job {
+            Job::Degree => size_by(s, metric::DEGREE),
+            Job::PageRank { .. } => size_by(s, metric::PAGERANK),
+            Job::Hits => size_by(s, metric::AUTHORITY),
+            Job::Betweenness { .. } => size_by(s, metric::BETWEENNESS),
+            Job::Harmonic { .. } => size_by(s, metric::HARMONIC),
+            Job::KCore => size_by(s, metric::KCORE),
+            Job::Clustering => size_by(s, metric::CLUSTERING),
+            Job::Communities { .. } => {
+                s.checkpoint();
+                s.style.color_by = Some(metric::COMMUNITY.into());
+                s.touch();
+                if let Some(c) = &out.communities {
+                    self.notify(format!(
+                        "{} {} · Q = {:.3}",
+                        c.info.len(),
+                        l.t("comunidades", "communities"),
+                        c.modularity
+                    ));
+                }
+            }
+            Job::Components => {
+                let t = format!("{} {}", out.total, l.t("componentes", "components"));
+                self.notify(t);
+            }
+            Job::Path { .. } => {
+                self.paths = out.paths.unwrap_or_default();
+                if self.paths.is_empty() {
+                    self.notify(l.t(
+                        "No existe ningún camino entre los nodos",
+                        "There is no path between the nodes",
+                    ));
+                } else {
+                    self.show_path(s, 0);
+                }
+            }
+            Job::MaxFlow { source, sink } => {
+                if let Some(f) = &out.flow {
+                    self.flow = Some((f.value, f.min_cut.len()));
+                    let edges: Vec<u32> = (0..f.edge_flow.len() as u32)
+                        .filter(|&e| f.edge_flow[e as usize] != 0.0)
+                        .collect();
+                    if edges.is_empty() {
+                        self.notify(l.t(
+                            "Flujo máximo 0: el destino no es alcanzable",
+                            "Maximum flow 0: the target is unreachable",
+                        ));
+                    } else {
+                        self.focus(s, vec![*source, *sink], edges);
+                        self.notify(format!("{name}: {}", fmt_num(f.value)));
+                    }
+                }
+            }
+            Job::Critical
+            | Job::Cycles(_)
+            | Job::PassThrough(_)
+            | Job::Brokers(_)
+            | Job::Outliers { .. } => {
+                self.settings.inspector_open = true;
+                let mut t = format!("{name}: {}", out.total);
+                if out.truncated {
+                    t.push_str(l.t(" (búsqueda limitada)", " (search limited)"));
+                }
+                self.notify(t);
+            }
+            Job::Percolation(_) => self.settings.inspector_open = true,
+            Job::Impact => {}
+        }
+    }
+
+    // --- Vista -------------------------------------------------------------
+
+    pub fn select(&mut self, s: &mut SharedGraphState, u: Option<u32>, add: bool) {
+        s.selected_edge = None;
+        match u {
+            Some(u) if add => {
+                if let Some(i) = s.selection.iter().position(|&x| x == u) {
+                    s.selection.remove(i);
+                } else {
+                    s.selection.push(u);
+                }
+            }
+            Some(u) => s.selection = vec![u],
+            None if !add => s.selection.clear(),
+            None => {}
+        }
+        // Elegir un nodo ajeno al subgrafo resaltado cierra el resaltado.
+        if u.is_some_and(|u| !s.focus.is_empty() && !s.focus.nodes.contains(&u)) {
+            s.focus = Default::default();
+        }
+        // Seleccionar no modifica el proyecto.
+        s.version += 1;
+        self.table.reveal = u;
+    }
+
+    pub fn fly(&mut self, s: &SharedGraphState, nodes: &[u32]) {
+        self.auto_fit = false;
+        let p = nodes
+            .iter()
+            .filter_map(|&u| self.positions.get(u as usize).copied());
+        if let Some(b) = camera::bounds(p) {
+            let max = if nodes.len() == 1 { 2.4 } else { 4.0 };
+            self.frame_bounds(s, b, 0.86, max);
+        }
+    }
+
+    pub fn fit(&mut self, s: &SharedGraphState) {
+        let p = self
+            .positions
+            .iter()
+            .enumerate()
+            .filter(|(u, _)| s.masks.is_node_visible(*u as u32))
+            .map(|(_, p)| *p);
+        if let Some(b) = camera::bounds(p) {
+            self.frame_bounds(s, b, 1.0, 4.0);
+        }
+    }
+
+    /// Encuadra un rectángulo dejando libre la franja de los controles flotantes.
+    fn frame_bounds(
+        &mut self,
+        s: &SharedGraphState,
+        (a, b): ([f32; 2], [f32; 2]),
+        fill: f32,
+        max: f32,
+    ) {
+        let bottom = if s.timeline.is_some() { 108.0 } else { 52.0 };
+        let height = (self.canvas[1] - bottom).max(80.0);
+        self.camera
+            .frame(a, b, [self.canvas[0] * fill, height * fill], max);
+        let (mut c, z) = self.camera.target();
+        c[1] += bottom * 0.5 / z;
+        self.camera.fly_to(c, z);
+    }
+
+    /// Resalta un subgrafo, atenúa el resto y lleva la cámara hasta él.
+    pub fn focus(&mut self, s: &mut SharedGraphState, mut nodes: Vec<u32>, edges: Vec<u32>) {
+        if let Some(g) = &s.graph {
+            for &e in &edges {
+                nodes.push(g.topo.edge_sources[e as usize]);
+                nodes.push(g.topo.edge_targets[e as usize]);
+            }
+        }
+        nodes.sort_unstable();
+        nodes.dedup();
+        s.checkpoint();
+        s.selection.clear();
+        s.selected_edge = None;
+        s.focus.nodes.clone_from(&nodes);
+        s.focus.edges = edges;
+        s.version += 1;
+        self.fly(s, &nodes);
+    }
+
+    pub fn show_finding(&mut self, s: &mut SharedGraphState, i: usize) {
+        if let Some(f) = s.findings.get(i).cloned() {
+            self.focus(s, f.nodes, f.edges);
+        }
+    }
+
+    pub fn show_path(&mut self, s: &mut SharedGraphState, i: usize) {
+        if let Some(p) = self.paths.get(i).cloned() {
+            self.focus(s, p.nodes, p.edges);
+        }
+    }
+
+    pub fn isolate(&mut self, s: &mut SharedGraphState, nodes: Option<Vec<u32>>) {
+        s.checkpoint();
+        s.set_isolated(nodes.clone().map(Arc::new));
+        match nodes {
+            Some(n) => self.fly(s, &n),
+            None => self.fit(s),
+        }
+    }
+
+    fn ego(&mut self, s: &mut SharedGraphState, depth: u32) {
+        let Some(&u) = s.selection.first() else {
+            self.error(self.t("Selecciona un nodo primero", "Select a node first"));
+            return;
+        };
+        let Some(g) = &s.graph else { return };
+        let mut m = s.masks.clone();
+        m.isolated_nodes.fill();
+        let e = ego_network(&m.view(&g.topo), u, depth, Direction::Both, usize::MAX);
+        self.isolate(s, Some(e.nodes));
+    }
+
+    /// Añade o quita nodos de la simulación de caídas.
+    pub fn toggle_drop(&mut self, s: &mut SharedGraphState, nodes: &[u32]) {
+        if nodes.is_empty() {
+            self.error(self.t("Selecciona al menos un nodo", "Select at least one node"));
+            return;
+        }
+        s.checkpoint();
+        let mut set = s.masks.dropped_nodes.clone();
+        let all = nodes.iter().all(|&u| set.get(u));
+        for &u in nodes {
+            set.set(u, !all);
+        }
+        let (n, e): (Vec<u32>, Vec<u32>) =
+            (set.iter().collect(), s.masks.dropped_edges.iter().collect());
+        s.set_dropped(&n, &e);
+        self.settings.inspector_open = true;
+    }
+
+    pub fn apply_layout(&mut self, s: &mut SharedGraphState, kind: LayoutKind) {
+        s.layout = kind;
+        s.dirty = true;
+        let (Some(g), Some(engine)) = (&s.graph, &self.engine) else {
+            return;
+        };
+        self.auto_fit = true;
+        if kind.is_physics() {
+            s.force.kind = if kind == LayoutKind::ForceAtlas2 {
+                ForceKind::ForceAtlas2
+            } else {
+                ForceKind::FruchtermanReingold
+            };
+            engine.set_params(s.force);
+            engine.set_running(true);
+            return;
+        }
+        engine.set_running(false);
+        let (g, masks, prev) = (g.clone(), s.masks.clone(), engine.frames.snapshot());
+        let labels = s.community_labels();
+        let center = s.selection.first().copied();
+        let ring = self.forms.radial_metric.clone();
+        let rev = s.graph_revision;
+        self.spawn("layout", move || {
+            // El layout abarca lo filtrado, con independencia de aislamientos y caídas.
+            let v = graphaxis_core::GraphView::new(&g.topo, masks.filter_nodes, masks.filter_edges);
+            let pos = match (kind, center) {
+                (LayoutKind::Circular, _) => {
+                    structural::circular_by_community(&v, labels.as_deref(), &prev)
+                }
+                (LayoutKind::Radial, Some(u)) => structural::radial_bfs(&v, u, &prev),
+                (LayoutKind::Radial, None) => {
+                    let x: Vec<f64> = match g.nodes.data(&ring) {
+                        Some(c) => (0..v.n() as u32)
+                            .map(|u| c.num(u).unwrap_or(f64::NAN))
+                            .collect(),
+                        None => (0..v.n() as u32)
+                            .map(|u| f64::from(g.topo.degree(u)))
+                            .collect(),
+                    };
+                    structural::radial_metric(&v, &x, &prev)
+                }
+                _ => structural::hierarchical(&v, &prev),
+            };
+            Some(Event::LayoutReady(rev, pos))
+        });
+    }
+
+    /// Vuelve a repartir los nodos con la semilla activa.
+    pub fn reseed(&mut self, s: &mut SharedGraphState) {
+        let Some(engine) = &self.engine else { return };
+        s.dirty = true;
+        if s.layout.is_physics() {
+            engine.move_to(
+                initial_positions(engine.frames.len(), s.seed),
+                Duration::from_millis(1),
+            );
+            engine.set_running(true);
+            self.auto_fit = true;
+        }
+    }
+
+    // --- Datos y proyectos ---------------------------------------------------
+
+    pub fn load_graph(
+        &mut self,
+        s: &mut SharedGraphState,
+        g: Graph,
+        source: Source,
+        mapping: Mapping,
+    ) {
+        s.seed = self.settings.seed;
+        s.load(g, source, mapping);
+        self.project_path = None;
+        self.bookmarks.clear();
+        self.attach(s);
+    }
+
+    /// Conecta layout, cámara y escena con el grafo recién cargado.
+    fn attach(&mut self, s: &mut SharedGraphState) {
+        self.revision = s.graph_revision;
+        for r in &self.running {
+            r.task.cancel();
+        }
+        self.done.clear();
+        self.paths.clear();
+        self.flow = None;
+        self.hover = None;
+        self.mapped = None;
+        self.active = Default::default();
+        self.community_ptr = 0;
+        self.impact_key = Default::default();
+        self.table = TableState::default();
+        self.new_filter = None;
+        self.forms.radial_metric = metric::DEGREE.into();
+        self.engine = None;
+        self.seen_frame = usize::MAX;
+        let Some(g) = &s.graph else { return };
+        self.curved = scene::curved_edges(g);
+        let (pos, given) = match &g.positions {
+            Some(p) => (p.to_vec(), true),
+            None => (initial_positions(g.node_count(), s.seed), false),
+        };
+        let ctx = self.ctx.clone();
+        let e = LayoutEngine::new(g.topo.clone(), &pos, s.force, move || ctx.request_repaint());
+        s.frames = Some(e.frames.clone());
+        self.positions = Arc::new(pos);
+        self.position_version += 1;
+        self.engine = Some(e);
+        self.auto_fit = true;
+        self.fit(s);
+        self.camera.jump();
+        if !given {
+            let kind = s.layout;
+            let dirty = s.dirty;
+            self.apply_layout(s, kind);
+            s.dirty = dirty;
+        }
+    }
+
+    pub fn open_path(&mut self, p: &Path) {
+        let l = self.lang();
+        let path = p.to_owned();
+        let is_project = p
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("graphaxis"));
+        self.spawn("open", move || {
+            if is_project {
+                return Some(match Project::load(&path) {
+                    Ok(p) => Event::ProjectReady(Box::new(p), path),
+                    Err(e) => Event::Failed("open", e.text(l)),
+                });
+            }
+            let source = Source::File {
+                edges: path.clone(),
+                nodes: None,
+                query: None,
+            };
+            Some(match io::open(&path) {
+                Ok(Imported::Graph(g)) => Event::GraphReady(g, source, Mapping::default()),
+                Ok(Imported::Tables { edges, nodes }) => {
+                    Event::Tables(Box::new(ImportDraft::new(path, edges, nodes)))
+                }
+                Ok(Imported::Database { tables }) => {
+                    Event::Tables(Box::new(ImportDraft::database(path, tables)))
+                }
+                Err(e) => Event::Failed("open", e.text(l)),
+            })
+        });
+    }
+
+    fn load_project(&mut self, s: &mut SharedGraphState, l: Loaded, path: PathBuf) {
+        let Loaded {
+            project: p,
+            mut graph,
+            positions,
+            hash_matches,
+        } = l;
+        if positions.is_some() {
+            graph.positions = positions.map(Arc::new);
+        }
+        s.load(graph, p.source, p.mapping);
+        s.name = p.name;
+        s.seed = p.seed;
+        s.layout = p.layout;
+        s.force = serde_json::from_value(p.layout_params).unwrap_or_default();
+        s.filters = p.filters;
+        s.style = p.style;
+        s.apply_filters();
+        s.set_dropped(&p.dropped_nodes, &p.dropped_edges);
+        s.findings = p.findings;
+        if let (Some(c), Some(g)) = (s.community_labels(), &s.graph) {
+            let v = graphaxis_core::GraphView::full(&g.topo);
+            s.communities = Some(graphaxis_mcp::state::CommunitySummary {
+                method: self.forms.method,
+                resolution: 1.0,
+                modularity: community::modularity(&v, &c, 1.0),
+                info: community::summarize(&g.topo, &c),
+            });
+        }
+        self.attach(s);
+        s.dirty = false;
+        self.bookmarks = p.bookmarks;
+        self.settings.remember(&path);
+        self.project_path = Some(path);
+        if hash_matches {
+            let t = format!(
+                "{} {}",
+                self.t("Proyecto abierto:", "Project opened:"),
+                s.name
+            );
+            self.notify(t);
+        } else {
+            self.error(self.t(
+                "Los datos de origen han cambiado desde que se guardó el proyecto",
+                "The source data has changed since the project was saved",
+            ));
+        }
+    }
+
+    fn save_to(&mut self, s: &mut SharedGraphState, path: PathBuf) {
+        let Some(g) = s.graph.clone() else { return };
+        if let Some(n) = path.file_stem() {
+            s.name = n.to_string_lossy().into_owned();
+        }
+        let positions = self.engine.as_ref().map(|e| e.frames.clone());
+        let demo = matches!(s.source, Source::Demo { .. });
+        let computed = g.nodes.metrics().count() + g.edges.metrics().count() > 1;
+        let embed = matches!(s.source, Source::Embedded)
+            || (self.settings.embed_data && (!demo || computed));
+        let mut p = Project {
+            schema_version: SCHEMA_VERSION,
+            name: s.name.clone(),
+            seed: s.seed,
+            data_hash: g.data_hash.clone(),
+            source: s.source.clone(),
+            mapping: s.mapping.clone(),
+            data: None,
+            positions: Vec::new(),
+            layout: s.layout,
+            layout_params: serde_json::to_value(s.force).unwrap_or_default(),
+            filters: s.filters.clone(),
+            style: s.style.clone(),
+            bookmarks: self.bookmarks.clone(),
+            dropped_nodes: s.masks.dropped_nodes.iter().collect(),
+            dropped_edges: s.masks.dropped_edges.iter().collect(),
+            findings: s.findings.clone(),
+        };
+        let (l, version) = (self.lang(), s.version);
+        self.spawn("save", move || {
+            if embed {
+                p.data = Some(Snapshot::capture(&g));
+            }
+            if let Some(f) = positions {
+                p.positions = f.snapshot().into_iter().flatten().collect();
+            }
+            Some(match p.save(&path) {
+                Ok(()) => Event::Saved(path, version),
+                Err(e) => Event::Failed("save", e.text(l)),
+            })
+        });
+    }
+
+    /// Abre un diálogo de archivo del sistema sin bloquear la interfaz.
+    pub fn pick(&self, what: Pick, name: &str) {
+        let l = self.lang();
+        let file = name.to_owned();
+        self.spawn("pick", move || {
+            let d = rfd::FileDialog::new();
+            let project = l.t("Proyecto GraphAxis", "GraphAxis project");
+            let path = match &what {
+                Pick::Import | Pick::NodeTable => d
+                    .add_filter(l.t("Datos de grafo", "Graph data"), io::IMPORT_EXTENSIONS)
+                    .pick_file(),
+                Pick::Open => d.add_filter(project, &["graphaxis"]).pick_file(),
+                Pick::SaveAs => d
+                    .add_filter(project, &["graphaxis"])
+                    .set_file_name(format!("{file}.graphaxis"))
+                    .save_file()
+                    .map(|p| p.with_extension("graphaxis")),
+                Pick::Export(f) => d
+                    .add_filter(f.name(l), &[f.extension()])
+                    .set_file_name(format!("{file}{}.{}", f.suffix(l), f.extension()))
+                    .save_file()
+                    .map(|p| p.with_extension(f.extension())),
+            };
+            path.map(|p| Event::Picked(what, p))
+        });
+    }
+
+    fn on_event(&mut self, s: &mut SharedGraphState, e: Event) {
+        let l = self.lang();
+        match e {
+            Event::Picked(Pick::Import | Pick::Open, p) => self.open_path(&p),
+            Event::Picked(Pick::NodeTable, p) => self.spawn("open", move || {
+                Some(match io::read_table(&p) {
+                    Ok(t) => Event::NodeTable(p, t),
+                    Err(e) => Event::Failed("open", e.text(l)),
+                })
+            }),
+            Event::Picked(Pick::SaveAs, p) => self.save_to(s, p),
+            Event::Picked(Pick::Export(f), p) => self.export(s, f, p),
+            Event::Tables(d) => self.dialog = Some(Dialog::Import(d)),
+            Event::NodeTable(p, t) => {
+                if let Some(Dialog::Import(d)) = &mut self.dialog {
+                    d.set_nodes(p, t);
+                }
+            }
+            Event::GraphReady(g, source, mapping) => {
+                if matches!(self.dialog, Some(Dialog::Import(_))) {
+                    self.dialog = None;
+                }
+                self.load_graph(s, *g, source, mapping);
+            }
+            Event::ProjectReady(p, path) => self.load_project(s, *p, path),
+            Event::Saved(p, version) => {
+                // Lo modificado mientras se guardaba sigue pendiente.
+                if s.version == version {
+                    s.dirty = false;
+                }
+                self.settings.remember(&p);
+                let t = format!("{} {}", l.t("Guardado en", "Saved to"), p.display());
+                self.project_path = Some(p);
+                self.notify(t);
+                if let Some(Dialog::Unsaved(after, true)) = self.dialog.take() {
+                    self.resume(s, after);
+                }
+            }
+            Event::Exported(p) => {
+                self.notify(format!(
+                    "{} {}",
+                    l.t("Exportado a", "Exported to"),
+                    p.display()
+                ));
+            }
+            Event::LayoutReady(rev, pos) => {
+                if let Some(e) = self.engine.as_ref().filter(|_| rev == s.graph_revision) {
+                    e.move_to(pos, Duration::from_millis(650));
+                    self.auto_fit = true;
+                }
+            }
+            Event::Job(key, job, r) => self.finish_job(s, key, job, r),
+            Event::Failed(key, msg) => {
+                self.running.retain(|r| r.key != key);
+                if let Some(Dialog::Import(d)) = &mut self.dialog {
+                    d.busy = false;
+                    d.error = Some(msg);
+                } else {
+                    self.error(msg);
+                }
+            }
+        }
+    }
+
+    /// Continúa la acción aplazada por cambios sin guardar.
+    pub fn resume(&mut self, s: &mut SharedGraphState, p: Pending) {
+        s.dirty = false;
+        match p {
+            Pending::Cmd(c) => self.exec(s, c),
+            Pending::Quit => {
+                self.quitting = true;
+                self.ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+        }
+    }
+
+    pub fn save(&mut self, s: &mut SharedGraphState) {
+        match self.project_path.clone() {
+            Some(p) => self.save_to(s, p),
+            None => self.pick(Pick::SaveAs, &file_name(&s.name)),
+        }
+    }
+
+    pub fn exec(&mut self, s: &mut SharedGraphState, c: Cmd) {
+        // Sustituir el grafo descarta el trabajo: se pide confirmación.
+        if s.dirty && matches!(c, Cmd::Import | Cmd::Open | Cmd::OpenPath(_) | Cmd::Demo(_)) {
+            self.dialog = Some(Dialog::Unsaved(Pending::Cmd(c), false));
+            return;
+        }
+        let has_graph = s.graph.is_some();
+        match c {
+            Cmd::Import => self.pick(Pick::Import, ""),
+            Cmd::Open => self.pick(Pick::Open, ""),
+            Cmd::OpenPath(p) => self.open_path(&p),
+            Cmd::Demo(d) => {
+                let source = Source::Demo {
+                    demo: d.key().into(),
+                };
+                self.spawn("open", move || {
+                    Some(Event::GraphReady(
+                        Box::new(d.build()),
+                        source,
+                        Mapping::default(),
+                    ))
+                });
+            }
+            Cmd::Undo => {
+                if !s.undo() {
+                    self.notify(self.t("Nada que deshacer", "Nothing to undo"));
+                }
+            }
+            Cmd::Redo => {
+                if !s.redo() {
+                    self.notify(self.t("Nada que rehacer", "Nothing to redo"));
+                }
+            }
+            Cmd::ToggleTheme => {
+                self.settings.dark = !self.settings.dark;
+                self.apply_theme();
+            }
+            Cmd::SetLang(l) => {
+                self.settings.lang = l;
+                s.lang = l;
+            }
+            Cmd::Settings => self.dialog = Some(Dialog::Settings),
+            Cmd::Mcp => self.dialog = Some(Dialog::mcp(&self.mcp)),
+            Cmd::Palette => self.palette.toggle(),
+            Cmd::ToggleInspector => self.settings.inspector_open ^= true,
+            Cmd::ToggleDrawer => self.settings.drawer_open ^= true,
+            // El resto necesita un grafo abierto.
+            _ if !has_graph => self.error(self.t(
+                "Abre o importa un grafo primero",
+                "Open or import a graph first",
+            )),
+            Cmd::Save => self.save(s),
+            Cmd::SaveAs => self.pick(Pick::SaveAs, &file_name(&s.name)),
+            Cmd::Export => self.dialog = Some(Dialog::Export(Format::Png, 2)),
+            Cmd::Fit => {
+                self.auto_fit = true;
+                self.fit(s);
+            }
+            Cmd::TogglePhysics => {
+                if let Some(e) = &self.engine {
+                    if e.status.running() {
+                        e.set_running(false);
+                    } else if s.layout.is_physics() {
+                        e.set_params(s.force);
+                        e.set_running(true);
+                    } else {
+                        self.apply_layout(s, LayoutKind::ForceAtlas2);
+                    }
+                }
+            }
+            Cmd::Escape => {
+                if !s.focus.is_empty() || !s.selection.is_empty() || s.selected_edge.is_some() {
+                    if !s.focus.is_empty() {
+                        s.checkpoint();
+                    }
+                    s.focus = Default::default();
+                    s.selection.clear();
+                    s.selected_edge = None;
+                    s.version += 1;
+                }
+            }
+            Cmd::ResetView => {
+                s.checkpoint();
+                s.reset_view();
+                self.auto_fit = true;
+                self.fit(s);
+            }
+            Cmd::Layout(k) => self.apply_layout(s, k),
+            Cmd::Run(j) => self.run(s, j),
+            Cmd::Ego(d) => self.ego(s, d),
+            Cmd::ShowAll => self.isolate(s, None),
+            Cmd::Simulate => {
+                let n = s.selection.clone();
+                self.toggle_drop(s, &n);
+            }
+            Cmd::RestoreDrops => {
+                s.checkpoint();
+                s.set_dropped(&[], &[]);
+            }
+            Cmd::Bookmark => {
+                let name = match self.forms.bookmark.trim() {
+                    "" => format!("{} {}", self.t("Vista", "View"), self.bookmarks.len() + 1),
+                    t => t.to_owned(),
+                };
+                self.bookmarks.push(CameraBookmark {
+                    name,
+                    center: self.camera.center,
+                    zoom: self.camera.zoom,
+                });
+                self.forms.bookmark.clear();
+                s.dirty = true;
+            }
+            Cmd::Go(u) => {
+                s.focus = Default::default();
+                self.select(s, Some(u), false);
+                self.settings.inspector_open = true;
+                self.fly(s, &[u]);
+            }
+            Cmd::SetSource => s.terminals.0 = s.selection.first().copied().or(s.terminals.0),
+            Cmd::SetTarget => s.terminals.1 = s.selection.first().copied().or(s.terminals.1),
+        }
+    }
+
+    fn shortcuts(&mut self, s: &mut SharedGraphState) {
+        let ctx = self.ctx.clone();
+        let c = Modifiers::COMMAND;
+        let table = [
+            (c | Modifiers::SHIFT, Key::S, Cmd::SaveAs),
+            (c | Modifiers::SHIFT, Key::Z, Cmd::Redo),
+            (c, Key::S, Cmd::Save),
+            (c, Key::O, Cmd::Open),
+            (c, Key::I, Cmd::Import),
+            (c, Key::E, Cmd::Export),
+            (c, Key::K, Cmd::Palette),
+        ];
+        let modal = self.dialog.is_some();
+        for (m, k, cmd) in table {
+            if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(m, k))) && !modal {
+                self.exec(s, cmd);
+            }
+        }
+        // Mientras se escribe, estas teclas pertenecen al campo de texto.
+        if modal || self.palette.open || ctx.text_edit_focused() {
+            return;
+        }
+        let plain = [
+            (c, Key::Z, Cmd::Undo),
+            (c, Key::Y, Cmd::Redo),
+            (Modifiers::NONE, Key::Space, Cmd::TogglePhysics),
+            (Modifiers::NONE, Key::F, Cmd::Fit),
+            (Modifiers::NONE, Key::Escape, Cmd::Escape),
+        ];
+        for (m, k, cmd) in plain {
+            if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(m, k)))
+                && (s.graph.is_some()
+                    || !matches!(cmd, Cmd::TogglePhysics | Cmd::Fit | Cmd::Escape))
+            {
+                self.exec(s, cmd);
+            }
+        }
+    }
+
+    // --- Fotograma -----------------------------------------------------------
+
+    fn tick(&mut self, s: &mut SharedGraphState) {
+        let ctx = self.ctx.clone();
+        let dt = ctx.input(|i| i.unstable_dt);
+        if dt < 0.25 {
+            self.frame_ms += (dt * 1000.0 - self.frame_ms) * 0.08;
+        }
+        if !ctx.input(|i| i.pointer.any_down()) {
+            self.gesture = false;
+        }
+        while let Ok(c) = self.commands.try_recv() {
+            match c {
+                VisualCommand::GraphReplaced => {
+                    self.project_path = None;
+                    self.bookmarks.clear();
+                }
+                VisualCommand::Refresh => {}
+                VisualCommand::FlyTo(n) => {
+                    self.sync_graph(s);
+                    self.fly(s, &n);
+                }
+                VisualCommand::FitAll => {
+                    self.sync_graph(s);
+                    self.auto_fit = true;
+                    self.fit(s);
+                }
+                VisualCommand::ApplyLayout => {
+                    self.sync_graph(s);
+                    let k = s.layout;
+                    self.apply_layout(s, k);
+                }
+                VisualCommand::Notice(t) => self.push_notice(t, true, false),
+            }
+        }
+        while let Ok(e) = self.events.try_recv() {
+            self.on_event(s, e);
+        }
+        self.sync_graph(s);
+        self.shortcuts(s);
+        let dropped = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned()));
+        if let Some(p) = dropped {
+            self.exec(s, Cmd::OpenPath(p));
+        }
+
+        if let Some(t) = &mut s.timeline {
+            if t.advance(f64::from(dt.min(0.1))) {
+                ctx.request_repaint();
+                s.apply_timeline();
+            }
+        }
+        self.read_positions();
+        self.sync_derived(s);
+        if self.auto_fit && self.position_moving() {
+            self.fit(s);
+        }
+        if self.camera.animate(dt) {
+            ctx.request_repaint();
+        }
+        self.notices.retain(|n| n.at.elapsed() < NOTICE);
+        if !self.running.is_empty() || !self.notices.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(120));
+        }
+        if self.memory.0.elapsed() > Duration::from_secs(1) || self.memory.1 == 0 {
+            let used = memory_stats::memory_stats().map_or(0, |m| m.physical_mem);
+            self.memory = (Instant::now(), used);
+        }
+        if self.settings != self.saved_settings {
+            if let Err(e) = self.settings.save() {
+                let t = format!(
+                    "{}: {e}",
+                    self.t(
+                        "No se pudieron guardar los ajustes",
+                        "Could not save settings"
+                    )
+                );
+                self.error(t);
+            }
+            self.saved_settings = self.settings.clone();
+        }
+        let title = self.title(s);
+        if ctx.input(|i| i.viewport().title.as_deref() != Some(title.as_str())) {
+            ctx.send_viewport_cmd(ViewportCommand::Title(title));
+        }
+        if ctx.input(|i| i.viewport().close_requested()) && s.dirty && !self.quitting {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.dialog = Some(Dialog::Unsaved(Pending::Quit, false));
+        }
+    }
+
+    pub fn title(&self, s: &SharedGraphState) -> String {
+        if s.graph.is_none() {
+            return "GraphAxis".into();
+        }
+        format!("{}{} — GraphAxis", s.name, if s.dirty { "*" } else { "" })
+    }
+
+    fn sync_graph(&mut self, s: &mut SharedGraphState) {
+        if s.graph.is_some() && s.graph_revision != self.revision {
+            self.attach(s);
+        }
+    }
+
+    pub fn position_moving(&self) -> bool {
+        self.engine
+            .as_ref()
+            .is_some_and(|e| e.status.running() || e.status.animating())
+    }
+
+    fn read_positions(&mut self) {
+        let Some(e) = &self.engine else { return };
+        let g = e.frames.generation();
+        if g == self.seen_frame {
+            return;
+        }
+        // Reutiliza el buffer anterior cuando el renderer ya lo ha soltado.
+        match Arc::get_mut(&mut self.spare) {
+            Some(v) => e.frames.read_into(v),
+            None => self.spare = Arc::new(e.frames.snapshot()),
+        }
+        std::mem::swap(&mut self.positions, &mut self.spare);
+        self.position_version += 1;
+        self.seen_frame = g;
+        // El último fotograma de una animación también debe quedar encuadrado.
+        if self.auto_fit {
+            self.ctx.request_repaint();
+        }
+    }
+
+    /// Propaga a layout, simulación y escena los cambios del estado.
+    fn sync_derived(&mut self, s: &mut SharedGraphState) {
+        let key = (s.version, self.settings.dark);
+        if self.scene_key == key {
+            return;
+        }
+        self.scene_key = key;
+        let Some(g) = s.graph.clone() else {
+            self.scene = Arc::default();
+            return;
+        };
+        if let Some(e) = &self.engine {
+            if self.active.0 != s.masks.filter_nodes || self.active.1 != s.masks.filter_edges {
+                self.active = (s.masks.filter_nodes.clone(), s.masks.filter_edges.clone());
+                e.set_active(self.active.0.clone(), self.active.1.clone());
+            }
+            let col = g.nodes.data(metric::COMMUNITY);
+            let ptr = col.map_or(0, |c| Arc::as_ptr(c) as usize);
+            if ptr != self.community_ptr {
+                self.community_ptr = ptr;
+                if let Some(ColumnData::Int64(c)) = col.map(|c| &**c) {
+                    e.set_communities(c.clone());
+                }
+            }
+        }
+        // Las caídas recalculan el impacto en segundo plano.
+        if s.has_drops() {
+            let k = (
+                s.masks.dropped_nodes.iter().collect(),
+                s.masks.dropped_edges.iter().collect(),
+                s.terminals,
+            );
+            if k != self.impact_key && !self.is_running("impact") {
+                self.impact_key = k;
+                self.run(s, Job::Impact);
+            }
+        } else {
+            self.impact_key = Default::default();
+        }
+        let ptr = |c: &Option<String>| {
+            c.as_ref()
+                .and_then(|c| g.nodes.data(c))
+                .map_or(0, |c| Arc::as_ptr(c) as usize)
+        };
+        let k = (
+            s.graph_revision,
+            ptr(&s.style.color_by) ^ ptr(&s.style.size_by).rotate_left(17),
+            s.style.color_by.clone(),
+            s.style.size_by.clone(),
+            s.style.palette.key().to_owned(),
+            s.style.node_scale.to_bits(),
+        );
+        if self.mapped.as_ref().is_none_or(|m| m.key != k) {
+            let r = scene::radii(&g, s.style.size_by.as_deref(), s.style.node_scale);
+            self.ranking = scene::ranking(&g, &r);
+            if *self.radii != r {
+                self.radii = Arc::new(r.clone());
+                if let Some(e) = &self.engine {
+                    e.set_radii(r);
+                }
+            }
+            self.mapped = Some(Mapped {
+                coloring: Coloring::new(&g, s.style.color_by.as_deref(), s.style.palette),
+                key: k,
+            });
+        }
+        if let Some(m) = &self.mapped {
+            let version = self.scene.version + 1;
+            self.scene = Arc::new(scene::build(
+                s,
+                &g,
+                &m.coloring,
+                &self.radii,
+                &self.curved,
+                version,
+                self.settings.dark,
+            ));
+        }
+    }
+
+    pub fn legend(&self) -> &Legend {
+        self.mapped
+            .as_ref()
+            .map_or(&Legend::None, |m| &m.coloring.legend)
+    }
+
+    pub fn node_colors(&self) -> Option<Vec<u32>> {
+        self.mapped.as_ref().map(|m| m.coloring.packed())
+    }
+
+    /// Mantiene la rejilla de selección al día; solo se usa con el cursor encima.
+    pub fn refresh_grid(&mut self) {
+        let k = (self.position_version, self.scene.version);
+        if self.grid_version != k {
+            self.grid_version = k;
+            let scene = self.scene.clone();
+            self.grid.rebuild(
+                &self.positions,
+                &self.radii,
+                scene.nodes.iter().map(|n| n.id),
+            );
+        }
+    }
+
+    pub fn pin(&mut self, s: &mut SharedGraphState, i: usize) {
+        if let Some(f) = s.findings.get_mut(i) {
+            f.pinned = !f.pinned;
+            s.dirty = true;
+        }
+    }
+
+    /// Construye el grafo del borrador de importación en segundo plano.
+    pub fn build_import(&self, d: &ImportDraft) {
+        let l = self.lang();
+        let (edges, nodes, mapping, source) = (
+            d.edges.clone(),
+            d.nodes.clone(),
+            d.mapping.clone(),
+            d.source(),
+        );
+        let name = d.name();
+        self.spawn("open", move || {
+            let r = match &edges {
+                Some(e) => io::build_graph(&name, e, nodes.as_deref(), &mapping),
+                None => load_source(&source, &mapping, &name),
+            };
+            Some(match r {
+                Ok(g) => Event::GraphReady(Box::new(g), source, mapping),
+                Err(e) => Event::Failed("open", e.text(l)),
+            })
+        });
+    }
+}
+
+/// Nombre de archivo válido en Windows a partir del nombre del proyecto.
+pub fn file_name(name: &str) -> String {
+    let s: String = name
+        .chars()
+        .map(|c| {
+            if c.is_control() || "<>:\"/\\|?*".contains(c) {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let s = s.trim().trim_end_matches('.');
+    if s.is_empty() {
+        "graphaxis".into()
+    } else {
+        s.into()
+    }
+}
+
+/// Resumen breve de un hallazgo para listas.
+pub fn finding_title(g: &Graph, f: &Finding, l: Lang) -> String {
+    let label = |i: usize| f.nodes.get(i).map_or("", |&u| g.label(u));
+    match f.kind {
+        FindingKind::Cycle => {
+            let head: Vec<&str> = f.nodes.iter().take(3).map(|&u| g.label(u)).collect();
+            let more = if f.nodes.len() > 3 { " → …" } else { "" };
+            format!("{}{more} ({})", head.join(" → "), f.nodes.len())
+        }
+        FindingKind::EdgeOutlier | FindingKind::Bridge => match f.edges.first() {
+            Some(&e) => format!(
+                "{} – {}",
+                g.label(g.topo.edge_sources[e as usize]),
+                g.label(g.topo.edge_targets[e as usize])
+            ),
+            None => label(0).into(),
+        },
+        FindingKind::MinCut => format!("{} {}", f.edges.len(), l.t("aristas", "edges")),
+        _ => label(0).into(),
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let shared = self.shared.clone();
+        // Un único bloqueo por fotograma: las herramientas MCP ven estados completos.
+        let mut guard = shared.write();
+        let s = &mut *guard;
+        self.tick(s);
+        self.layout_panels(ui, s);
+        self.show_dialogs(s);
+        self.show_palette(s);
+    }
+
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        Tokens::get(self.settings.dark)
+            .canvas
+            .to_normalized_gamma_f32()
+    }
+
+    fn on_exit(&mut self) {
+        for r in &self.running {
+            r.task.cancel();
+        }
+        self.server = None;
+    }
+}

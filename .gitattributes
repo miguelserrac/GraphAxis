@@ -1,0 +1,6 @@
+* text=auto eol=lf
+*.iss text eol=crlf
+*.png binary
+*.ico binary
+*.parquet binary
+Cargo.lock text -diff

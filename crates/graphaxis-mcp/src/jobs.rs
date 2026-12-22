@@ -1,0 +1,384 @@
+//! Ejecución de algoritmos para la interfaz y el servidor MCP.
+//!
+//! Un trabajo toma una instantánea barata del estado, calcula sin bloquearlo y
+//! devuelve columnas, hallazgos y resúmenes que se aplican al terminar.
+
+use crate::state::{CommunitySummary, MetricNote, SharedGraphState};
+use graphaxis_algo::{
+    anomaly::{self, BrokerParams, CycleParams, PassThroughParams},
+    centrality::{self, PageRankParams, SampleParams},
+    community::{self, Method},
+    connectivity,
+    flow::{self, MaxFlow},
+    paths::{self, Path},
+    resilience::{self, Curve, CurveParams, Impact},
+    AlgoError, AlgoResult, Task,
+};
+use graphaxis_core::{
+    view::{metric, Finding, FindingKind},
+    BitSet, ColumnData, Graph, Masks,
+};
+use std::time::Instant;
+
+/// Hallazgos por tipo que se conservan como máximo.
+const MAX_FINDINGS: usize = 200;
+
+#[derive(Clone, Debug)]
+pub enum Job {
+    Degree,
+    PageRank {
+        damping: f64,
+        tolerance: f64,
+    },
+    Hits,
+    Betweenness {
+        pivots: usize,
+    },
+    Harmonic {
+        pivots: usize,
+    },
+    KCore,
+    Clustering,
+    Communities {
+        method: Method,
+        resolution: f64,
+    },
+    Components,
+    Critical,
+    Path {
+        source: u32,
+        target: u32,
+        weighted: bool,
+        k: usize,
+    },
+    MaxFlow {
+        source: u32,
+        sink: u32,
+    },
+    Cycles(CycleParams),
+    PassThrough(PassThroughParams),
+    Brokers(BrokerParams),
+    Outliers {
+        threshold: f64,
+    },
+    Impact,
+    Percolation(CurveParams),
+}
+
+/// Instantánea de entrada; clonar el grafo solo copia punteros.
+#[derive(Clone)]
+pub struct JobInput {
+    pub graph: Graph,
+    pub masks: Masks,
+    pub revision: u64,
+    pub seed: u64,
+    pub terminals: (Option<u32>, Option<u32>),
+    pub communities: Option<Vec<i64>>,
+}
+
+impl JobInput {
+    pub fn capture(s: &SharedGraphState) -> Option<Self> {
+        Some(Self {
+            graph: s.graph.clone()?,
+            masks: s.masks.clone(),
+            revision: s.graph_revision,
+            seed: s.seed,
+            terminals: s.terminals,
+            communities: s.community_labels(),
+        })
+    }
+}
+
+#[derive(Default)]
+pub struct JobOutput {
+    pub revision: u64,
+    pub node_columns: Vec<(&'static str, ColumnData)>,
+    pub edge_columns: Vec<(&'static str, ColumnData)>,
+    pub findings: Option<(Vec<FindingKind>, Vec<Finding>)>,
+    pub communities: Option<CommunitySummary>,
+    pub notes: Vec<(&'static str, MetricNote)>,
+    pub impact: Option<Impact>,
+    pub curves: Option<Vec<Curve>>,
+    pub paths: Option<Vec<Path>>,
+    pub flow: Option<MaxFlow>,
+    /// Recuento total cuando los hallazgos están recortados.
+    pub total: usize,
+    pub truncated: bool,
+    pub millis: f64,
+}
+
+/// Calcula el trabajo sobre la vista activa de la instantánea.
+pub fn execute(job: &Job, input: &JobInput, task: &Task) -> AlgoResult<JobOutput> {
+    let start = Instant::now();
+    let topo = &*input.graph.topo;
+    let v = input.masks.view(topo);
+    let mut o = JobOutput {
+        revision: input.revision,
+        ..Default::default()
+    };
+    let sample = |pivots: usize| SampleParams {
+        pivots,
+        seed: input.seed,
+        ..Default::default()
+    };
+    // Reutiliza la partición existente o calcula Leiden con γ = 1.
+    let labels = |o: &mut JobOutput| -> AlgoResult<Vec<i64>> {
+        if let Some(c) = &input.communities {
+            let complete = v.nodes.iter().all(|u| c[u as usize] >= 0);
+            if complete {
+                return Ok(c.clone());
+            }
+        }
+        let c = detect(&v, Method::Leiden, 1.0, input.seed, task, o)?;
+        Ok(c)
+    };
+    match job {
+        Job::Degree => {
+            let d = centrality::degrees(&v);
+            o.node_columns = vec![
+                (metric::DEGREE, ColumnData::Int64(d.total)),
+                (metric::IN_DEGREE, ColumnData::Int64(d.inbound)),
+                (metric::OUT_DEGREE, ColumnData::Int64(d.outbound)),
+                (metric::STRENGTH, ColumnData::Float64(d.strength)),
+                (metric::IN_STRENGTH, ColumnData::Float64(d.in_strength)),
+                (metric::OUT_STRENGTH, ColumnData::Float64(d.out_strength)),
+            ];
+        }
+        Job::PageRank { damping, tolerance } => {
+            let p = PageRankParams {
+                damping: *damping,
+                tolerance: *tolerance,
+                ..Default::default()
+            };
+            let r = centrality::pagerank(&v, p, task)?;
+            o.node_columns = vec![(metric::PAGERANK, ColumnData::Float64(r.values))];
+        }
+        Job::Hits => {
+            let h = centrality::hits(&v, 1e-10, 500, task)?;
+            o.node_columns = vec![
+                (metric::HUB, ColumnData::Float64(h.hub)),
+                (metric::AUTHORITY, ColumnData::Float64(h.authority)),
+            ];
+        }
+        Job::Betweenness { pivots } | Job::Harmonic { pivots } => {
+            let (name, r) = if matches!(job, Job::Betweenness { .. }) {
+                let r = centrality::betweenness(&v, sample(*pivots), task)?;
+                (metric::BETWEENNESS, r)
+            } else {
+                let r = centrality::harmonic(&v, sample(*pivots), task)?;
+                (metric::HARMONIC, r)
+            };
+            let note = MetricNote {
+                exact: r.exact,
+                pivots: r.pivots,
+            };
+            o.notes = vec![(name, note)];
+            o.node_columns = vec![(name, ColumnData::Float64(r.values))];
+        }
+        Job::KCore => {
+            o.node_columns = vec![(metric::KCORE, ColumnData::Int64(centrality::k_core(&v)))];
+        }
+        Job::Clustering => {
+            let c = centrality::clustering(&v, task)?;
+            o.node_columns = vec![
+                (metric::CLUSTERING, ColumnData::Float64(c.coefficient)),
+                (metric::TRIANGLES, ColumnData::Int64(c.triangles)),
+            ];
+        }
+        Job::Communities { method, resolution } => {
+            detect(&v, *method, *resolution, input.seed, task, &mut o)?;
+        }
+        Job::Components => {
+            let (w, s) = (
+                connectivity::weak_components(&v),
+                connectivity::strong_components(&v),
+            );
+            o.total = w.count();
+            o.node_columns = vec![
+                (metric::WCC, ColumnData::Int64(w.label)),
+                (metric::SCC, ColumnData::Int64(s.label)),
+            ];
+        }
+        Job::Critical => {
+            let c = connectivity::critical_points(&v);
+            let nodes = BitSet::from_indices(v.n(), c.articulation.iter().copied());
+            let edges = BitSet::from_indices(v.m(), c.bridges.iter().copied());
+            o.total = c.articulation.len() + c.bridges.len();
+            o.findings = Some((
+                vec![FindingKind::Articulation, FindingKind::Bridge],
+                anomaly::critical_findings(&v, &c, MAX_FINDINGS),
+            ));
+            o.node_columns = vec![(metric::ARTICULATION, ColumnData::Bool(nodes))];
+            o.edge_columns = vec![(metric::BRIDGE, ColumnData::Bool(edges))];
+        }
+        Job::Path {
+            source,
+            target,
+            weighted,
+            k,
+        } => {
+            o.paths = Some(if *k <= 1 {
+                paths::shortest_path(&v, *source, *target, *weighted)?
+                    .into_iter()
+                    .collect()
+            } else {
+                paths::k_shortest_paths(&v, *source, *target, *k, *weighted, task)?
+            });
+        }
+        Job::MaxFlow { source, sink } => {
+            let f = flow::max_flow(&v, *source, *sink, task)?;
+            let cut = BitSet::from_indices(v.m(), f.min_cut.iter().copied());
+            let mut ends: Vec<u32> = f
+                .min_cut
+                .iter()
+                .flat_map(|&e| [topo.edge_sources[e as usize], topo.edge_targets[e as usize]])
+                .collect();
+            ends.sort_unstable();
+            ends.dedup();
+            let finding = (!f.min_cut.is_empty()).then(|| Finding {
+                kind: FindingKind::MinCut,
+                score: f.value,
+                details: vec![
+                    ("total_flow".into(), f.value),
+                    ("length".into(), f.min_cut.len() as f64),
+                ],
+                nodes: ends,
+                edges: f.min_cut.clone(),
+                pinned: false,
+            });
+            o.findings = Some((vec![FindingKind::MinCut], finding.into_iter().collect()));
+            o.edge_columns = vec![
+                (metric::FLOW, ColumnData::Float64(f.edge_flow.clone())),
+                (metric::MIN_CUT, ColumnData::Bool(cut)),
+            ];
+            o.flow = Some(f);
+        }
+        Job::Cycles(p) => {
+            let c = anomaly::cycles(&v, *p, task)?;
+            o.total = c.found;
+            o.truncated = c.truncated;
+            o.findings = Some((vec![FindingKind::Cycle], anomaly::cycle_findings(&c)));
+        }
+        Job::PassThrough(p) => {
+            let (hits, retention) = anomaly::pass_through(&v, *p)?;
+            o.total = hits.len();
+            o.findings = Some((
+                vec![FindingKind::PassThrough],
+                anomaly::pass_through_findings(&v, &hits[..hits.len().min(MAX_FINDINGS)]),
+            ));
+            o.node_columns = vec![(metric::PASS_THROUGH, ColumnData::Float64(retention))];
+        }
+        Job::Brokers(p) => {
+            let c = labels(&mut o)?;
+            let b = centrality::betweenness(&v, sample(centrality::DEFAULT_PIVOTS), task)?;
+            let (hits, part) = anomaly::brokers(&v, &c, &b.values, *p);
+            o.total = hits.len();
+            o.findings = Some((
+                vec![FindingKind::Broker],
+                anomaly::broker_findings(&v, &hits[..hits.len().min(MAX_FINDINGS)]),
+            ));
+            let note = MetricNote {
+                exact: b.exact,
+                pivots: b.pivots,
+            };
+            o.notes.push((metric::BETWEENNESS, note));
+            o.node_columns
+                .push((metric::BETWEENNESS, ColumnData::Float64(b.values)));
+            o.node_columns
+                .push((metric::PARTICIPATION, ColumnData::Float64(part)));
+        }
+        Job::Outliers { threshold } => {
+            let c = labels(&mut o)?;
+            let x = anomaly::outliers(&v, &c, *threshold);
+            o.total = x.nodes.len() + x.edges.len();
+            o.findings = Some((
+                vec![FindingKind::NodeOutlier, FindingKind::EdgeOutlier],
+                anomaly::outlier_findings(&v, &x, MAX_FINDINGS / 2),
+            ));
+            o.node_columns
+                .push((metric::OUTLIER, ColumnData::Float64(x.node_z)));
+            o.edge_columns
+                .push((metric::EDGE_OUTLIER, ColumnData::Float64(x.edge_z)));
+        }
+        Job::Impact => {
+            let mut base = input.masks.clone();
+            base.dropped_nodes.clear();
+            base.dropped_edges.clear();
+            let terminals = input.terminals.0.zip(input.terminals.1);
+            o.impact = Some(resilience::impact(&base.view(topo), &v, terminals, task)?);
+        }
+        Job::Percolation(p) => {
+            let p = CurveParams {
+                seed: input.seed,
+                ..p.clone()
+            };
+            o.curves = Some(resilience::percolation(&v, &p, task)?);
+        }
+    }
+    if task.is_cancelled() {
+        return Err(AlgoError::Cancelled);
+    }
+    o.millis = start.elapsed().as_secs_f64() * 1000.0;
+    Ok(o)
+}
+
+fn detect(
+    v: &graphaxis_core::GraphView<'_>,
+    method: Method,
+    resolution: f64,
+    seed: u64,
+    task: &Task,
+    o: &mut JobOutput,
+) -> AlgoResult<Vec<i64>> {
+    let p = community::Params {
+        method,
+        resolution,
+        seed,
+    };
+    let c = community::detect(v, p, task)?;
+    o.communities = Some(CommunitySummary {
+        method,
+        resolution,
+        modularity: c.modularity,
+        info: c.info,
+    });
+    o.node_columns
+        .push((metric::COMMUNITY, ColumnData::Int64(c.label.clone())));
+    Ok(c.label)
+}
+
+/// Incorpora el resultado al estado. Devuelve `false` si el grafo cambió entretanto.
+pub fn apply(s: &mut SharedGraphState, o: &JobOutput) -> bool {
+    if o.revision != s.graph_revision {
+        return false;
+    }
+    let Some(g) = &mut s.graph else { return false };
+    let kind = graphaxis_core::ColumnKind::Metric;
+    for (name, c) in &o.node_columns {
+        g.nodes.set(name, kind, c.clone());
+        s.notes.remove(*name);
+    }
+    for (name, c) in &o.edge_columns {
+        g.edges.set(name, kind, c.clone());
+    }
+    for (name, n) in &o.notes {
+        s.notes.insert((*name).to_owned(), *n);
+    }
+    if let Some((kinds, f)) = &o.findings {
+        s.replace_findings(kinds, f.clone());
+    }
+    if let Some(c) = &o.communities {
+        s.communities = Some(c.clone());
+        // Los identificadores de comunidad anteriores ya no son válidos.
+        s.filters.communities.clear();
+        s.apply_filters();
+    }
+    if let Some(i) = &o.impact {
+        s.impact = s.has_drops().then(|| i.clone());
+    }
+    if let Some(c) = &o.curves {
+        s.curves.clone_from(c);
+    }
+    s.touch();
+    true
+}

@@ -1,0 +1,39 @@
+[package]
+name = "graphaxis-app"
+description = "GraphAxis: analizador visual de grafos y redes complejas acelerado por GPU"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[[bin]]
+name = "GraphAxis"
+path = "src/main.rs"
+
+[dependencies]
+graphaxis-core.workspace = true
+graphaxis-layout.workspace = true
+graphaxis-algo.workspace = true
+graphaxis-render.workspace = true
+graphaxis-mcp.workspace = true
+eframe.workspace = true
+egui.workspace = true
+egui_extras.workspace = true
+egui-wgpu.workspace = true
+egui_system_font_provider = { workspace = true }
+wgpu.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+crossbeam-channel.workspace = true
+parking_lot.workspace = true
+png.workspace = true
+rfd.workspace = true
+memory-stats.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+winres = "0.1"

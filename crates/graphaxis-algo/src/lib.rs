@@ -1,0 +1,18 @@
+//! Teoría de grafos, auditoría y resiliencia.
+//!
+//! Todos los algoritmos trabajan sobre un [`GraphView`](graphaxis_core::GraphView),
+//! por lo que respetan filtros, ventana temporal y nodos caídos; son
+//! deterministas para una misma semilla y admiten cancelación.
+
+pub mod anomaly;
+pub mod centrality;
+pub mod community;
+pub mod connectivity;
+pub mod flow;
+pub mod paths;
+pub mod report;
+pub mod resilience;
+mod simple;
+pub mod task;
+
+pub use task::{AlgoError, AlgoResult, Task};

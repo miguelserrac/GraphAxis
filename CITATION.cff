@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+message: "Si utilizas GraphAxis en un trabajo, cítalo con estos datos."
+title: "GraphAxis"
+abstract: "Aplicación nativa de escritorio para analizar, auditar y visualizar grafos y redes complejas con aceleración por GPU."
+type: software
+authors:
+  - given-names: "Miguel"
+    family-names: "Serra Cortés"
+    email: "miseco.usa@gmail.com"
+    alias: "miguelserrac"
+version: 1.0.0
+license: MIT
+repository-code: "https://github.com/miguelserrac/GraphAxis"
+keywords:
+  - graph
+  - network-analysis
+  - visualization
+  - rust
+  - wgpu

@@ -1,0 +1,3 @@
+# El ejecutable de Windows no depende del redistribuible de Visual C++.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
