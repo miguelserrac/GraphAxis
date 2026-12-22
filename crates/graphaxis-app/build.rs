@@ -4,7 +4,7 @@ fn main() {
     println!("cargo:rerun-if-changed=../../assets/icon.ico");
     #[cfg(windows)]
     {
-        let mut r = winres::WindowsResource::new();
+        let mut r = winresource::WindowsResource::new();
         r.set_icon("../../assets/icon.ico")
             .set("ProductName", "GraphAxis")
             .set(
@@ -13,6 +13,7 @@ fn main() {
             )
             .set("CompanyName", "Miguel Serra Cortés")
             .set("LegalCopyright", "Copyright (c) 2026 Miguel Serra Cortés");
-        r.compile().expect("no se pudieron incrustar los recursos");
+        r.compile_for("GraphAxis")
+            .expect("no se pudieron incrustar los recursos");
     }
 }

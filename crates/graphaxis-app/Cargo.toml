@@ -35,4 +35,4 @@ rfd.workspace = true
 memory-stats.workspace = true
 
 [target.'cfg(windows)'.build-dependencies]
-winres = "0.1"
+winresource = "0.1"
