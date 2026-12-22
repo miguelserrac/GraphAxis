@@ -9,8 +9,6 @@ rust-version = "1.95"
 authors = ["Miguel Serra Cortés <miseco.usa@gmail.com>"]
 license = "MIT"
 repository = "https://github.com/miguelserrac/GraphAxis"
-homepage = "https://github.com/miguelserrac/GraphAxis"
-readme = "README.md"
 keywords = ["graph", "network", "gpu", "visualization", "mcp"]
 categories = ["visualization", "science", "mathematics"]
 

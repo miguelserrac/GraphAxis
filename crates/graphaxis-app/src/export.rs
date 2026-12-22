@@ -340,7 +340,12 @@ impl Overlay {
 
 /// Compone `top` (premultiplicado) sobre `base`.
 fn blend(base: &mut [u8], top: &[u8]) {
-    for (b, t) in base.chunks_exact_mut(4).zip(top.chunks_exact(4)) {
+    for (b, t) in base
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(top.as_chunks::<4>().0)
+    {
         let k = 255 - u32::from(t[3]);
         for i in 0..3 {
             b[i] = (u32::from(t[i]) + (u32::from(b[i]) * k + 127) / 255).min(255) as u8;

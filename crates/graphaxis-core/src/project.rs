@@ -291,8 +291,8 @@ impl Project {
             None => load_source(&p.source, &p.mapping, &p.name)?,
         };
         let n = graph.node_count();
-        let positions = (p.positions.len() == n * 2 && n > 0)
-            .then(|| p.positions.chunks_exact(2).map(|c| [c[0], c[1]]).collect());
+        let positions =
+            (p.positions.len() == n * 2 && n > 0).then(|| p.positions.as_chunks::<2>().0.to_vec());
         let m = graph.edge_count();
         p.dropped_nodes.retain(|&u| (u as usize) < n);
         p.dropped_edges.retain(|&e| (e as usize) < m);
