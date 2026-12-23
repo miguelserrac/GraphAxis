@@ -9,6 +9,7 @@ use graphaxis_algo::{
     paths::*,
     report,
     resilience::*,
+    structure::*,
     AlgoError, Task,
 };
 use graphaxis_core::{demos::Demo, view::Lang, GraphView, Masks, Rng, Topology};
@@ -794,6 +795,7 @@ fn reports_include_every_section() {
             findings: &findings,
             impact: Some(&imp),
             curves: &curves,
+            compare: None,
             accent: [0x14, 0x19, 0x20],
             top: 10,
         };
@@ -802,4 +804,209 @@ fn reports_include_every_section() {
         assert!(html.contains("<svg") && !md.contains("<svg"));
         assert!(md.contains("PageRank") && md.contains(g.hash()));
     }
+}
+
+#[test]
+fn eigenvector_and_katz_match_known_values() {
+    // Valores de referencia de NetworkX para el club de kárate.
+    let t = karate();
+    let v = GraphView::full(&t);
+    let e = eigenvector(&v, &Task::default()).unwrap();
+    assert!(e.converged);
+    near(e.values[0], 0.35548, 1e-4);
+    near(e.values[33], 0.37337, 1e-4);
+    near(e.values[16], 0.02363, 1e-4);
+    let k = katz(&v, Some(0.1), &Task::default()).unwrap();
+    assert!(k.converged);
+    near(k.values[0], 0.32132, 1e-4);
+    near(k.values[33], 0.33145, 1e-4);
+
+    // Estrella: centro √½ y hojas √(1/2n). Es bipartita y aun así converge.
+    let t = unit(5, false, &[(0, 1), (0, 2), (0, 3), (0, 4)]);
+    let e = eigenvector(&GraphView::full(&t), &Task::default()).unwrap();
+    assert!(e.converged);
+    near(e.values[0], 0.5f64.sqrt(), 1e-8);
+    near(e.values[1], 0.125f64.sqrt(), 1e-8);
+
+    // Katz en un camino dirigido: 1, 1 + α, 1 + α + α².
+    let t = unit(3, true, &[(0, 1), (1, 2)]);
+    let k = katz(&GraphView::full(&t), Some(0.5), &Task::default()).unwrap();
+    near(k.values[1] / k.values[0], 1.5, 1e-9);
+    near(k.values[2] / k.values[0], 1.75, 1e-9);
+}
+
+#[test]
+fn power_methods_report_when_they_do_not_converge() {
+    // Un grafo acíclico no tiene valor propio dominante.
+    let t = unit(3, true, &[(0, 1), (1, 2)]);
+    let v = GraphView::full(&t);
+    assert!(!eigenvector(&v, &Task::default()).unwrap().converged);
+    assert!(katz(&v, None, &Task::default()).unwrap().converged);
+    // λ = 1/α en un triángulo con α = 0,5: la serie diverge por encima.
+    let t = unit(3, false, &[(0, 1), (1, 2), (2, 0)]);
+    let v = GraphView::full(&t);
+    assert!(matches!(
+        katz(&v, Some(0.6), &Task::default()),
+        Err(AlgoError::Invalid(_))
+    ));
+    assert!(katz(&v, None, &Task::default()).unwrap().converged);
+    let t = unit(2, false, &[]);
+    let e = eigenvector(&GraphView::full(&t), &Task::default()).unwrap();
+    assert!(e.converged);
+    near(e.values[0], 0.5f64.sqrt(), 1e-12);
+}
+
+/// Proyecto de libro: A3 B4 C2 D5 E1 F2 como pesos de arista.
+fn project_plan() -> Topology {
+    Topology::from_edges(
+        6,
+        true,
+        &[
+            (0, 1, 3.0),
+            (0, 2, 2.0),
+            (1, 3, 4.0),
+            (2, 3, 1.0),
+            (2, 4, 7.0),
+            (3, 5, 3.0),
+            (4, 5, 2.0),
+        ],
+    )
+}
+
+#[test]
+fn topological_order_and_critical_path() {
+    let t = project_plan();
+    let mut v = GraphView::full(&t);
+    let Order::Sorted(o) = topological_order(&v, &Task::default()).unwrap() else {
+        panic!()
+    };
+    assert_eq!(o, [0, 1, 2, 3, 4, 5]);
+    assert_eq!(ranks(6, &o), [1, 2, 3, 4, 5, 6]);
+    let p = critical_path(&v, &Task::default()).unwrap().unwrap();
+    assert_eq!((p.nodes, p.length), (vec![0, 2, 4, 5], 11.0));
+    assert_eq!(p.edges, [1, 4, 6]);
+    // Al caer un nodo se recalcula sobre lo que queda.
+    v.drop_node(4);
+    let p = critical_path(&v, &Task::default()).unwrap().unwrap();
+    assert_eq!((p.nodes, p.length), (vec![0, 1, 3, 5], 10.0));
+}
+
+#[test]
+fn report_describes_structure_and_changes() {
+    use graphaxis_core::{compare::compare, view::metric, BitSet, ColumnData, ColumnKind};
+    let build = |w: f32| {
+        let mut b = graphaxis_core::GraphBuilder::new("obra", true);
+        let id = ["A", "B", "C", "D", "E", "F"].map(|x| b.node(x));
+        let t = project_plan();
+        for e in 0..t.edge_count() {
+            let (x, y) = (t.edge_sources[e], t.edge_targets[e]);
+            let k = if e == 0 { w } else { t.edge_weights[e] };
+            b.edge(id[x as usize], id[y as usize], k);
+        }
+        b.finish(vec![], vec![]).unwrap()
+    };
+    let (mut g, old) = (build(3.0), build(9.0));
+    let c = compare(&g, &old);
+    let topo = g.topo.clone();
+    let v = GraphView::full(&topo);
+    let p = critical_path(&v, &Task::default()).unwrap().unwrap();
+    let on = BitSet::from_indices(v.m(), p.edges);
+    let edges = &mut g.edges;
+    edges.set(metric::CRITICAL, ColumnKind::Metric, ColumnData::Bool(on));
+    g.nodes
+        .set_metric_int(metric::TOPO_ORDER, ranks(6, &[0, 1, 2, 3, 4, 5]));
+    let md = report::markdown(&report::ReportInput {
+        graph: &g,
+        view: &v,
+        lang: Lang::Es,
+        seed: 1,
+        generated_at: 0,
+        modularity: None,
+        communities: &[],
+        findings: &[],
+        impact: None,
+        curves: &[],
+        compare: Some(("plan viejo", &old, &c)),
+        accent: [0; 3],
+        top: 5,
+    });
+    assert!(md.contains("A → B → C → D → E → F"), "{md}");
+    assert!(md.contains("Longitud: 11"), "{md}");
+    assert!(md.contains("| 1 | A | C | 2 |") && md.contains("| 3 | E | F | 2 |"));
+    assert!(md.contains("plan viejo") && md.contains("weight: 9 → 3"));
+}
+
+#[test]
+fn every_blocking_cycle_is_reported() {
+    let t = unit(
+        8,
+        true,
+        &[
+            (0, 1),
+            (1, 2),
+            (2, 1),
+            (3, 4),
+            (4, 5),
+            (5, 3),
+            (6, 6),
+            (2, 3),
+        ],
+    );
+    let mut v = GraphView::full(&t);
+    let Order::Blocked(c) = topological_order(&v, &Task::default()).unwrap() else {
+        panic!()
+    };
+    let nodes: Vec<_> = c.iter().map(|c| c.nodes.clone()).collect();
+    assert_eq!(nodes, [vec![1, 2], vec![3, 4, 5], vec![6]]);
+    assert_eq!(critical_path(&v, &Task::default()).unwrap(), Err(c));
+    // Fuera de la vista, los ciclos dejan de estorbar.
+    [2, 6, 5].into_iter().for_each(|u| v.drop_node(u));
+    assert!(matches!(
+        topological_order(&v, &Task::default()).unwrap(),
+        Order::Sorted(_)
+    ));
+    let t = unit(2, false, &[(0, 1)]);
+    assert!(topological_order(&GraphView::full(&t), &Task::default()).is_err());
+}
+
+#[test]
+fn spanning_forests() {
+    // Ejemplo clásico de Kruskal: mínimo 39 con 7 nodos (A–G).
+    let t = Topology::from_edges(
+        8,
+        false,
+        &[
+            (0, 1, 7.0),
+            (0, 3, 5.0),
+            (1, 2, 8.0),
+            (1, 3, 9.0),
+            (1, 4, 7.0),
+            (2, 4, 5.0),
+            (3, 4, 15.0),
+            (3, 5, 6.0),
+            (4, 5, 8.0),
+            (4, 6, 9.0),
+            (5, 6, 11.0),
+            (6, 6, 1.0),
+        ],
+    );
+    let v = GraphView::full(&t);
+    let f = spanning_forest(&v, false, &Task::default()).unwrap();
+    assert_eq!((f.total, f.edges.len(), f.trees), (39.0, 6, 2));
+    let f = spanning_forest(&v, true, &Task::default()).unwrap();
+    assert_eq!((f.total, f.edges.len(), f.trees), (59.0, 6, 2));
+}
+
+#[test]
+fn structure_on_empty_views() {
+    let t = Topology::from_edges(0, true, &[]);
+    let v = GraphView::full(&t);
+    let task = Task::default();
+    assert_eq!(topological_order(&v, &task).unwrap(), Order::Sorted(vec![]));
+    assert_eq!(
+        critical_path(&v, &task).unwrap(),
+        Ok(CriticalPath::default())
+    );
+    assert_eq!(spanning_forest(&v, true, &task).unwrap().trees, 0);
+    assert!(eigenvector(&v, &task).is_err() && katz(&v, None, &task).is_err());
 }

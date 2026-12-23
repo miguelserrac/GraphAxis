@@ -9,7 +9,7 @@ mod parquet_io;
 mod sqlite;
 mod xml;
 
-pub use delimited::{read_delimited, write_edges_csv, write_nodes_csv};
+pub use delimited::{read_delimited, write_changes_csv, write_edges_csv, write_nodes_csv};
 pub use gexf::{read_gexf, write_gexf};
 pub use graphml::{read_graphml, write_graphml};
 pub use json::read_json;

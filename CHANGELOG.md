@@ -14,6 +14,10 @@ el proyecto usa [versionado semántico](https://semver.org/lang/es/).
 - Aviso de resultados desactualizados tras un cambio, con recálculo en un clic.
 - Autoguardado cada 20 segundos y recuperación tras un cierre inesperado.
 - Entrada rápida por texto, once generadores con semilla, combinación con otro archivo y proyecto a partir de la selección.
+- Orden topológico y ruta crítica, con los ciclos que los impiden, y árboles de expansión mínimo y máximo.
+- Centralidad de autovector y de Katz, con aviso si no convergen.
+- Comparación con otro proyecto o archivo: diferencias resaltadas en el lienzo, en una tabla, en el informe y en CSV.
+- Exportación a SVG.
 - Color de acento configurable en Ajustes → Apariencia: seis muestras, color libre, vista previa y restablecer.
 - Paleta de datos Monocromo, usada por defecto en los proyectos nuevos. Los guardados conservan la suya.
 - La publicación se detiene si el tag no coincide con la versión de `Cargo.toml`.

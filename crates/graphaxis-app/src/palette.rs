@@ -2,6 +2,7 @@
 
 use crate::{
     app::{App, Cmd},
+    export::Format,
     icons::{self, Icon},
     interact::Tool,
     names,
@@ -141,6 +142,8 @@ impl App {
                 Job::Hits,
                 Job::Betweenness { pivots: f.pivots },
                 Job::Harmonic { pivots: f.pivots },
+                Job::Eigenvector,
+                Job::Katz { alpha: f.alpha() },
                 Job::Degree,
                 Job::KCore,
                 Job::Clustering,
@@ -155,6 +158,10 @@ impl App {
                 Job::Brokers(f.brokers),
                 Job::Outliers { threshold: f.z },
                 Job::Percolation(f.curve.clone()),
+                Job::Topological,
+                Job::CriticalPath,
+                Job::Forest { maximum: false },
+                Job::Forest { maximum: true },
             ];
             v.extend(jobs.into_iter().map(|j| {
                 (
@@ -170,6 +177,17 @@ impl App {
                     "",
                     Icon::Node,
                     Cmd::Layout(k),
+                )
+            }));
+            let formats = Format::ALL
+                .into_iter()
+                .filter(|f| *f != Format::ChangesCsv || s.compare.is_some());
+            v.extend(formats.map(|f| {
+                (
+                    format!("{}: {}", l.t("Exportar", "Export"), f.name(l)),
+                    "",
+                    Icon::Export,
+                    Cmd::ExportAs(f),
                 )
             }));
             let directed = s.graph.as_ref().is_some_and(|g| g.topo.directed);
@@ -203,6 +221,15 @@ impl App {
                     "",
                     Icon::Merge,
                     Cmd::Combine,
+                ),
+                (
+                    l.t(
+                        "Comparar con otro proyecto o archivo",
+                        "Compare with another project or file",
+                    ),
+                    "",
+                    Icon::Compare,
+                    Cmd::Compare,
                 ),
                 (
                     l.t(

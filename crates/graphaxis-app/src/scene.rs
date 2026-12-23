@@ -1,11 +1,12 @@
 //! Traduce el estado del grafo a instancias de GPU, leyenda y orden de etiquetas.
 
-use crate::theme::ALERT;
+use crate::{compare::plural, theme::ALERT};
 use graphaxis_core::{
-    view::{category_color, metric, Palette},
-    BitSet, ColumnData, Graph,
+    compare::Change,
+    view::{category_color, metric, Lang, Palette},
+    BitSet, ColumnData, Graph, On,
 };
-use graphaxis_mcp::SharedGraphState;
+use graphaxis_mcp::{state::Compared, SharedGraphState};
 use graphaxis_render::scene::{edge_flag, node_flag, pack_rgba, EdgeInstance, NodeInstance, Scene};
 use std::{collections::HashMap, sync::Arc};
 
@@ -30,8 +31,13 @@ pub struct Coloring {
     pub legend: Legend,
 }
 
+/// Marcas de una comparación. Ni verde ni rojo: el rojo es de las alertas.
+pub const ADDED: [u8; 3] = [0x4A, 0x8F, 0xD6];
+pub const MODIFIED: [u8; 3] = [0xC2, 0x6D, 0xA8];
+
 const NEUTRAL: [u8; 3] = [0x64, 0x70, 0x7D];
 const UNIFORM: [u8; 3] = [0x82, 0x8F, 0x9D];
+const REMOVED: [u8; 3] = [0xA0, 0xA8, 0xB2];
 
 fn by_category<K: std::hash::Hash + Eq + Ord + Clone>(
     n: usize,
@@ -110,6 +116,35 @@ impl Coloring {
         }
     }
 
+    /// Colores de una comparación, en lugar de los de la columna elegida.
+    pub fn changes(c: &Compared, n: usize, l: Lang, dark: bool) -> Self {
+        let same = if dark {
+            [0x3A, 0x43, 0x4D]
+        } else {
+            [0xBF, 0xC7, 0xD0]
+        };
+        let r = &c.result;
+        let marks = r.marks(On::Nodes, n);
+        let count = |k| r.count(On::Nodes, k) + r.count(On::Edges, k);
+        let row = |k, c| (plural(k, l).to_owned(), c, count(k));
+        Self {
+            colors: marks
+                .iter()
+                .map(|m| m.map_or(same, |m| mark_color(m).0))
+                .collect(),
+            legend: Legend::Categories(vec![
+                row(Change::Added, ADDED),
+                row(Change::Modified, MODIFIED),
+                row(Change::Removed, REMOVED),
+                (
+                    l.t("Sin cambios", "Unchanged").to_owned(),
+                    same,
+                    r.same_nodes + r.same_edges,
+                ),
+            ]),
+        }
+    }
+
     pub fn packed(&self) -> Vec<u32> {
         self.colors.iter().map(|&c| pack_rgba(c, 255)).collect()
     }
@@ -144,6 +179,14 @@ pub fn ranking(g: &Graph, radii: &[f32]) -> Vec<u32> {
             .then(a.cmp(&b))
     });
     o
+}
+
+/// Color y grosor añadido de un elemento marcado en una comparación.
+fn mark_color(c: Change) -> ([u8; 3], f32) {
+    match c {
+        Change::Added => (ADDED, 1.0),
+        _ => (MODIFIED, 0.6),
+    }
 }
 
 fn shape_flags(is_loop: bool, bend: i8) -> u32 {
@@ -246,6 +289,11 @@ pub fn build(
     };
     let alert = [ALERT.r(), ALERT.g(), ALERT.b()];
 
+    let marks = s
+        .compare
+        .as_ref()
+        .map(|c| (c.result.marks(On::Nodes, n), c.result.marks(On::Edges, m)));
+
     let mut nodes = Vec::with_capacity(n);
     let mut front = Vec::new();
     for u in 0..n as u32 {
@@ -310,6 +358,16 @@ pub fn build(
         // Las aristas internas heredan el color del grupo; el resto es neutro.
         let mut color = if ca == cb { ca } else { neutral };
         let mut alpha = 255;
+        let mark = marks.as_ref().and_then(|x| x.1[i]);
+        if let Some(k) = mark {
+            let (c, extra) = mark_color(k);
+            color = c;
+            width = (width + extra).max(1.8);
+            flags |= edge_flag::FOCUS;
+            alpha = 235;
+        } else if marks.is_some() {
+            color = neutral;
+        }
         let dropped = s.masks.dropped_edges.get(e)
             || s.masks.dropped_nodes.get(a)
             || s.masks.dropped_nodes.get(b);
@@ -329,7 +387,7 @@ pub fn build(
             alpha = 110;
         }
         let inst = EdgeInstance::new(a, b, pack_rgba(color, alpha), width, flags);
-        if lit || dropped {
+        if lit || dropped || mark.is_some() {
             top.push(inst);
         } else {
             edges.push(inst);

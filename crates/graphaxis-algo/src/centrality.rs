@@ -158,6 +158,135 @@ fn mask_nan(v: &GraphView<'_>, x: &mut [f64]) {
     }
 }
 
+/// Iteraciones de autovector y Katz antes de dar el resultado por no convergido.
+const MAX_POWER: usize = 1_000;
+
+/// `y = A·x` sobre las aristas de entrada, con pesos negativos a cero.
+fn pull(v: &GraphView<'_>, x: &[f64], y: &mut [f64]) {
+    y.par_iter_mut()
+        .enumerate()
+        .with_min_len(512)
+        .for_each(|(u, y)| {
+            *y = v
+                .pred(u as u32)
+                .map(|(s, e)| x[s as usize] * v.weight(e).max(0.0))
+                .sum();
+        });
+}
+
+fn unit(x: &mut [f64]) -> f64 {
+    let norm = x.iter().map(|x| x * x).sum::<f64>().sqrt();
+    if norm > 0.0 {
+        x.iter_mut().for_each(|x| *x /= norm);
+    }
+    norm
+}
+
+/// Vector propio dominante y una cota superior de su valor propio.
+fn dominant(v: &GraphView<'_>, task: &Task) -> AlgoResult<(Iterative, f64)> {
+    let n = v.nodes.count();
+    if n == 0 {
+        return invalid("No hay nodos activos", "There are no active nodes");
+    }
+    let active = |u: usize| v.nodes.get(u as u32);
+    let mut x: Vec<f64> = (0..v.n())
+        .map(|u| if active(u) { 1.0 } else { 0.0 })
+        .collect();
+    unit(&mut x);
+    let mut y = vec![0.0; v.n()];
+    // El desplazamiento evita la oscilación de los grafos bipartitos.
+    let total: f64 = v.edges.iter().map(|e| v.weight(e).max(0.0)).sum();
+    let shift = 0.5 * total / n as f64;
+    let (mut iterations, mut converged, mut bound) = (0, shift <= 0.0, 0.0f64);
+    while iterations < MAX_POWER && !converged {
+        task.check()?;
+        pull(v, &x, &mut y);
+        // Collatz–Wielandt: con `x > 0`, ninguna razón mayor queda por encima.
+        bound = x
+            .iter()
+            .zip(&y)
+            .filter(|(x, _)| **x > 1e-280)
+            .fold(0.0, |b, (x, y)| b.max(y / x));
+        y.iter_mut().zip(&x).for_each(|(y, x)| *y += shift * x);
+        unit(&mut y);
+        let delta: f64 = x.iter().zip(&y).map(|(a, b)| (a - b).abs()).sum();
+        std::mem::swap(&mut x, &mut y);
+        iterations += 1;
+        converged = delta < 1e-10 * (n as f64).sqrt();
+        task.set(iterations, MAX_POWER);
+    }
+    let r = Iterative {
+        values: x,
+        iterations,
+        converged,
+    };
+    Ok((r, bound))
+}
+
+/// Centralidad de autovector sobre los enlaces de entrada, con norma 1.
+pub fn eigenvector(v: &GraphView<'_>, task: &Task) -> AlgoResult<Iterative> {
+    let (mut r, _) = dominant(v, task)?;
+    mask_nan(v, &mut r.values);
+    Ok(r)
+}
+
+#[derive(Clone, Debug)]
+pub struct Katz {
+    pub values: Vec<f64>,
+    pub iterations: usize,
+    pub converged: bool,
+    /// Atenuación aplicada.
+    pub alpha: f64,
+}
+
+/// Centralidad de Katz, `x = α·A·x + 1`, con norma 1. Sin `alpha` se elige un
+/// valor seguro según el valor propio dominante.
+pub fn katz(v: &GraphView<'_>, alpha: Option<f64>, task: &Task) -> AlgoResult<Katz> {
+    if alpha.is_some_and(|a| !(a.is_finite() && a > 0.0)) {
+        return invalid(
+            "La atenuación α debe ser mayor que 0",
+            "The attenuation α must be greater than 0",
+        );
+    }
+    let (_, bound) = dominant(v, &task.sub())?;
+    let edges = v.edges.count().max(1) as f64;
+    let mean = v.edges.iter().map(|e| v.weight(e).max(0.0)).sum::<f64>() / edges;
+    let safe = |k: f64, x: f64| if x > 0.0 { k / x } else { 0.1 };
+    let alpha = alpha.unwrap_or_else(|| safe(0.85, bound).min(safe(0.5, mean)));
+    let start = |u: usize| f64::from(u8::from(v.nodes.get(u as u32)));
+    let mut x: Vec<f64> = (0..v.n()).map(start).collect();
+    let mut y = vec![0.0; v.n()];
+    let (mut iterations, mut converged) = (0, false);
+    while iterations < MAX_POWER && !converged {
+        task.check()?;
+        pull(v, &x, &mut y);
+        for (u, y) in y.iter_mut().enumerate() {
+            *y = alpha * *y + start(u);
+        }
+        let size: f64 = y.iter().sum();
+        if size.is_nan() || size > 1e12 * v.n() as f64 {
+            let max = 1.0 / bound;
+            return Err(crate::AlgoError::Invalid(graphaxis_core::Msg::new(
+                format!("Katz no converge con α = {alpha}: usa un valor menor que {max:.3e}"),
+                format!("Katz does not converge with α = {alpha}: use a value below {max:.3e}"),
+            )));
+        }
+        let delta: f64 = x.iter().zip(&y).map(|(a, b)| (a - b).abs()).sum();
+        std::mem::swap(&mut x, &mut y);
+        iterations += 1;
+        converged = delta < 1e-12 * size;
+        task.set(iterations, MAX_POWER);
+    }
+    unit(&mut x);
+    mask_nan(v, &mut x);
+    Ok(Katz {
+        values: x,
+        iterations,
+        converged,
+        alpha,
+    })
+}
+
 #[derive(Clone, Debug)]
 pub struct Hits {
     pub hub: Vec<f64>,

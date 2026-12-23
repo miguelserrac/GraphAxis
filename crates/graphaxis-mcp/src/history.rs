@@ -450,6 +450,9 @@ impl SharedGraphState {
         self.set_dropped(&follow(&dropped.0, &nf), &follow(&dropped.1, &ef));
         self.impact = impact.filter(|_| self.has_drops());
         self.set_pinned_mask(&follow(&pinned, &nf));
+        if let Some(c) = self.compare.take() {
+            self.set_compare(c.name, c.other);
+        }
     }
 
     /// Marca como desactualizado todo lo calculado sobre el grafo anterior.
@@ -662,6 +665,12 @@ impl SharedGraphState {
             metric::BETWEENNESS => Job::Betweenness { pivots },
             metric::HARMONIC => Job::Harmonic { pivots },
             metric::KCORE => Job::KCore,
+            metric::EIGENVECTOR => Job::Eigenvector,
+            metric::KATZ => Job::Katz { alpha: None },
+            metric::TOPO_ORDER => Job::Topological,
+            metric::CRITICAL => Job::CriticalPath,
+            metric::FOREST => Job::Forest { maximum: false },
+            metric::FOREST_MAX => Job::Forest { maximum: true },
             metric::CLUSTERING | metric::TRIANGLES => Job::Clustering,
             metric::WCC | metric::SCC => Job::Components,
             metric::ARTICULATION | metric::BRIDGE => Job::Critical,

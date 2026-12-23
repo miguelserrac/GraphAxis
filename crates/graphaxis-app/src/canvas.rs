@@ -79,6 +79,7 @@ impl App {
             self.notices(ui, s, rect);
             return;
         }
+        self.paint_ghosts(&ui.painter().with_clip_rect(rect), rect, &Tokens::of(ui));
         self.interact(ui, s, rect);
         self.labels(ui, s, rect);
         self.show_legend(ui, s, rect);
@@ -192,12 +193,22 @@ impl App {
         }
     }
 
+    /// Qué representan los colores; `None` si son uniformes.
+    pub fn legend_title(&self, s: &SharedGraphState) -> Option<String> {
+        let l = self.lang();
+        match (&s.compare, &s.style.color_by) {
+            (Some(c), _) => Some(format!("{} {}", l.t("Frente a", "Versus"), c.name)),
+            (_, Some(name)) => Some(names::column(name, l)),
+            _ => None,
+        }
+    }
+
     fn show_legend(&self, ui: &Ui, s: &SharedGraphState, rect: Rect) {
-        let Some(name) = &s.style.color_by else {
+        let Some(title) = self.legend_title(s) else {
             return;
         };
+        let name = s.style.color_by.as_deref().unwrap_or_default();
         let t = Tokens::of(ui);
-        let title = names::column(name, self.lang());
         let rows = match self.legend() {
             Legend::None => return,
             Legend::Categories(c) => c.len().min(8) + usize::from(c.len() > 8),
@@ -299,7 +310,7 @@ impl App {
         let base = rect.bottom() - 12.0;
         if has_time {
             // Junto a la leyenda en lienzos anchos y por encima en los estrechos.
-            let legend = if s.style.color_by.is_some() {
+            let legend = if s.style.color_by.is_some() || s.compare.is_some() {
                 196.0
             } else {
                 12.0

@@ -13,6 +13,7 @@ pub mod paths;
 pub mod report;
 pub mod resilience;
 mod simple;
+pub mod structure;
 pub mod task;
 
 pub use task::{AlgoError, AlgoResult, Task};

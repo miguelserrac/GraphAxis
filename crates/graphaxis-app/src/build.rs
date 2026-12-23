@@ -16,8 +16,6 @@ use graphaxis_core::{
     datetime,
     edit::{Edit, On},
     generate::{self, Spec},
-    io::Mapping,
-    project::Source,
     quick::{self, Entry, Line},
     templates::{self, Template},
     view::Lang,
@@ -313,14 +311,7 @@ impl App {
     pub fn create_project(&mut self, s: &mut SharedGraphState, g: Graph) {
         let content = g.node_count() > 0;
         s.seed = self.settings.seed;
-        s.load(g, Source::Embedded, Mapping::default());
-        // Los grafos hechos a mano son pequeños: conviene separarlos bastante.
-        s.force.prevent_overlap = true;
-        s.force.scaling = if s.graph.as_ref().is_some_and(|g| g.node_count() > 300) {
-            40.0
-        } else {
-            200.0
-        };
+        s.create(g);
         self.attach(s);
         // Un proyecto en blanco no tiene nada que perder al cerrarse.
         s.dirty = content;

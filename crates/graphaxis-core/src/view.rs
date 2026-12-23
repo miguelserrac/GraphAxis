@@ -35,10 +35,11 @@ pub mod metric {
     pub const KATZ: &str = "katz";
     pub const TOPO_ORDER: &str = "topological_order";
     pub const CRITICAL: &str = "critical_path";
-    pub const FOREST: &str = "spanning_forest";
+    pub const FOREST: &str = "min_spanning_forest";
+    pub const FOREST_MAX: &str = "max_spanning_forest";
 
     /// Nombres que escriben los algoritmos y no puede usar una columna propia.
-    const ALL: [&str; 29] = [
+    const ALL: [&str; 30] = [
         DEGREE,
         IN_DEGREE,
         OUT_DEGREE,
@@ -68,6 +69,7 @@ pub mod metric {
         TOPO_ORDER,
         CRITICAL,
         FOREST,
+        FOREST_MAX,
     ];
 
     pub fn is_reserved(name: &str) -> bool {
@@ -78,7 +80,15 @@ pub mod metric {
     pub fn is_categorical(name: &str) -> bool {
         matches!(
             name,
-            COMMUNITY | WCC | SCC | ARTICULATION | BRIDGE | MIN_CUT | CRITICAL | FOREST
+            COMMUNITY
+                | WCC
+                | SCC
+                | ARTICULATION
+                | BRIDGE
+                | MIN_CUT
+                | CRITICAL
+                | FOREST
+                | FOREST_MAX
         )
     }
 }

@@ -7,7 +7,9 @@ use crate::{
     resilience::{Curve, Impact, Strategy},
 };
 use graphaxis_core::{
+    compare::{Change, Comparison},
     datetime,
+    edit::On,
     view::{metric, Finding, FindingKind, Lang},
     Graph, GraphView,
 };
@@ -26,6 +28,8 @@ pub struct ReportInput<'a> {
     pub findings: &'a [Finding],
     pub impact: Option<&'a Impact>,
     pub curves: &'a [Curve],
+    /// Nombre y contenido del grafo de referencia, y diferencias con él.
+    pub compare: Option<(&'a str, &'a Graph, &'a Comparison)>,
     pub top: usize,
     /// Color de acento de la interfaz para el título del informe HTML.
     pub accent: [u8; 3],
@@ -132,6 +136,168 @@ pub fn nodes_text(g: &Graph, f: &Finding) -> String {
     s
 }
 
+/// Orden topológico, ruta crítica y árboles, a partir de sus columnas.
+fn structure(r: &ReportInput<'_>, b: &mut Vec<Block>) {
+    let (g, v, l) = (r.graph, r.view, r.lang);
+    let s = |es: &str, en: &str| l.t(es, en).to_owned();
+    let mut out = Vec::new();
+    let order = g.nodes.data(metric::TOPO_ORDER);
+    if let Some(c) = order {
+        let mut list: Vec<(f64, u32)> = v
+            .nodes
+            .iter()
+            .filter_map(|u| Some((c.num(u)?, u)))
+            .collect();
+        list.sort_by(|a, b| a.0.total_cmp(&b.0));
+        out.push(Block::H3(s("Orden topológico", "Topological order")));
+        let names: Vec<&str> = list.iter().take(50).map(|x| g.label(x.1)).collect();
+        let mut text = names.join(" → ");
+        if list.len() > names.len() {
+            let _ = write!(text, " → … (+{})", list.len() - names.len());
+        }
+        out.push(Block::Text(text));
+    }
+    let marked = |name: &str| -> Option<Vec<u32>> {
+        let c = g.edges.data(name)?;
+        Some(v.edges.iter().filter(|&e| c.num(e) == Some(1.0)).collect())
+    };
+    let sum = |e: &[u32]| e.iter().map(|&e| v.weight(e)).sum::<f64>();
+    if let Some(path) = marked(metric::CRITICAL) {
+        // Las aristas de una ruta se encadenan: cada una sale de donde llega otra.
+        let from: std::collections::HashMap<u32, u32> = path
+            .iter()
+            .map(|&e| (g.topo.edge_sources[e as usize], e))
+            .collect();
+        let ends: std::collections::HashSet<u32> = path
+            .iter()
+            .map(|&e| g.topo.edge_targets[e as usize])
+            .collect();
+        let mut at = from.keys().copied().find(|u| !ends.contains(u));
+        let mut rows = Vec::new();
+        while let Some((u, &e)) = at.and_then(|u| Some((u, from.get(&u)?))) {
+            let w = g.topo.edge_targets[e as usize];
+            rows.push(vec![
+                (rows.len() + 1).to_string(),
+                g.label(u).into(),
+                g.label(w).into(),
+                fmt_num(v.weight(e)),
+            ]);
+            if rows.len() >= path.len() {
+                break;
+            }
+            at = Some(w);
+        }
+        out.push(Block::H3(s("Ruta crítica", "Critical path")));
+        out.push(Block::Text(format!(
+            "{}: {}",
+            l.t("Longitud", "Length"),
+            fmt_num(sum(&path))
+        )));
+        out.push(Block::Table(
+            vec![
+                "#".into(),
+                s("Origen", "Source"),
+                s("Destino", "Target"),
+                s("Peso", "Weight"),
+            ],
+            rows,
+        ));
+    }
+    for (name, title) in [
+        (
+            metric::FOREST,
+            s("Árbol de expansión mínimo", "Minimum spanning tree"),
+        ),
+        (
+            metric::FOREST_MAX,
+            s("Árbol de expansión máximo", "Maximum spanning tree"),
+        ),
+    ] {
+        if let Some(e) = marked(name) {
+            out.push(Block::H3(title));
+            out.push(Block::Table(
+                vec![
+                    s("Peso total", "Total weight"),
+                    s("Aristas", "Edges"),
+                    s("Árboles", "Trees"),
+                ],
+                vec![vec![
+                    fmt_num(sum(&e)),
+                    e.len().to_string(),
+                    (v.nodes.count().saturating_sub(e.len())).to_string(),
+                ]],
+            ));
+        }
+    }
+    if !out.is_empty() {
+        b.push(Block::H2(s("Estructura", "Structure")));
+        b.append(&mut out);
+    }
+}
+
+fn comparison(r: &ReportInput<'_>, b: &mut Vec<Block>) {
+    let Some((name, old, c)) = r.compare else {
+        return;
+    };
+    let (g, l) = (r.graph, r.lang);
+    let s = |es: &str, en: &str| l.t(es, en).to_owned();
+    b.push(Block::H2(s("Comparación", "Comparison")));
+    b.push(Block::Text(format!(
+        "{}: {name}",
+        l.t("Referencia", "Reference")
+    )));
+    let row = |on, title: String, same: usize| {
+        let mut v = vec![title];
+        v.extend(Change::ALL.map(|k| c.count(on, k).to_string()));
+        v.push(same.to_string());
+        v
+    };
+    b.push(Block::Table(
+        vec![
+            String::new(),
+            s("Añadidos", "Added"),
+            s("Eliminados", "Removed"),
+            s("Modificados", "Modified"),
+            s("Sin cambios", "Unchanged"),
+        ],
+        vec![
+            row(On::Nodes, s("Nodos", "Nodes"), c.same_nodes),
+            row(On::Edges, s("Aristas", "Edges"), c.same_edges),
+        ],
+    ));
+    if c.items.is_empty() {
+        return;
+    }
+    let rows = c.items.iter().take(100).map(|i| {
+        let g = if i.change == Change::Removed { old } else { g };
+        let item = match i.on {
+            On::Nodes => g.label(i.row).to_owned(),
+            On::Edges => {
+                let e = i.row as usize;
+                let (a, b) = (g.topo.edge_sources[e], g.topo.edge_targets[e]);
+                format!("{} → {}", g.label(a), g.label(b))
+            }
+        };
+        let fields: Vec<String> = i
+            .fields
+            .iter()
+            .map(|f| format!("{}: {} → {}", f.name, f.before.text(), f.after.text()))
+            .collect();
+        vec![i.change.name(l).into(), item, fields.join(" · ")]
+    });
+    b.push(Block::Table(
+        vec![
+            s("Cambio", "Change"),
+            s("Elemento", "Item"),
+            s("Detalle", "Detail"),
+        ],
+        rows.collect(),
+    ));
+    if c.items.len() > 100 {
+        b.push(Block::Text(format!("… (+{})", c.items.len() - 100)));
+    }
+}
+
 fn build(r: &ReportInput<'_>) -> Vec<Block> {
     let (g, v, l) = (r.graph, r.view, r.lang);
     let s = |es: &str, en: &str| l.t(es, en).to_owned();
@@ -216,6 +382,8 @@ fn build(r: &ReportInput<'_>) -> Vec<Block> {
             l.t("Autoridad (HITS)", "Authority (HITS)"),
         ),
         (metric::HUB, l.t("Hub (HITS)", "Hub (HITS)")),
+        (metric::EIGENVECTOR, l.t("Autovector", "Eigenvector")),
+        (metric::KATZ, "Katz"),
         (metric::KCORE, "K-core"),
     ];
     let mut titled = false;
@@ -281,6 +449,7 @@ fn build(r: &ReportInput<'_>) -> Vec<Block> {
                 .collect(),
         ));
     }
+    structure(r, &mut b);
     b.push(Block::H2(s("Hallazgos de auditoría", "Audit findings")));
     if r.findings.is_empty() {
         b.push(Block::Text(s(
@@ -376,6 +545,7 @@ fn build(r: &ReportInput<'_>) -> Vec<Block> {
             "S is the relative size of the giant component. R is Schneider's index (theoretical maximum 0.5); low values mean fragility.",
         )));
     }
+    comparison(r, &mut b);
     b
 }
 

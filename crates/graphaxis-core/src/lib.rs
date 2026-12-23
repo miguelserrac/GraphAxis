@@ -8,6 +8,7 @@ pub mod cell;
 pub mod clip;
 pub mod columns;
 pub mod combine;
+pub mod compare;
 pub mod datetime;
 pub mod demos;
 pub mod edit;

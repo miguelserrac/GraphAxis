@@ -3,7 +3,6 @@
 use crate::{
     app::{App, Event},
     canvas::{color, halo},
-    names,
     scene::Legend,
     theme::{self, Tokens},
 };
@@ -17,8 +16,11 @@ use std::path::PathBuf;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
     Png,
+    Svg,
     NodesCsv,
     EdgesCsv,
+    /// Diferencias de la comparación activa.
+    ChangesCsv,
     GraphMl,
     Gexf,
     Markdown,
@@ -26,12 +28,14 @@ pub enum Format {
 }
 
 impl Format {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 9] = [
         Self::Png,
+        Self::Svg,
         Self::Html,
         Self::Markdown,
         Self::NodesCsv,
         Self::EdgesCsv,
+        Self::ChangesCsv,
         Self::GraphMl,
         Self::Gexf,
     ];
@@ -39,8 +43,10 @@ impl Format {
     pub fn name(self, l: Lang) -> &'static str {
         match self {
             Self::Png => l.t("Imagen PNG", "PNG image"),
+            Self::Svg => l.t("Imagen vectorial SVG", "SVG vector image"),
             Self::NodesCsv => l.t("Nodos con métricas (CSV)", "Nodes with metrics (CSV)"),
             Self::EdgesCsv => l.t("Aristas con métricas (CSV)", "Edges with metrics (CSV)"),
+            Self::ChangesCsv => l.t("Comparación (CSV)", "Comparison (CSV)"),
             Self::GraphMl => "GraphML",
             Self::Gexf => "GEXF (Gephi)",
             Self::Markdown => l.t("Informe de auditoría (Markdown)", "Audit report (Markdown)"),
@@ -51,7 +57,8 @@ impl Format {
     pub fn extension(self) -> &'static str {
         match self {
             Self::Png => "png",
-            Self::NodesCsv | Self::EdgesCsv => "csv",
+            Self::Svg => "svg",
+            Self::NodesCsv | Self::EdgesCsv | Self::ChangesCsv => "csv",
             Self::GraphMl => "graphml",
             Self::Gexf => "gexf",
             Self::Markdown => "md",
@@ -64,6 +71,7 @@ impl Format {
         match self {
             Self::NodesCsv => l.t("-nodos", "-nodes"),
             Self::EdgesCsv => l.t("-aristas", "-edges"),
+            Self::ChangesCsv => l.t("-cambios", "-changes"),
             Self::Markdown | Self::Html => l.t("-informe", "-report"),
             _ => "",
         }
@@ -80,18 +88,33 @@ impl App {
             self.export_png(s, path);
             return;
         }
+        if f == Format::Svg {
+            let write = self.svg(s);
+            self.spawn("export", move || {
+                Some(match std::fs::write(&path, write()) {
+                    Ok(()) => Event::Exported(path),
+                    Err(e) => Event::Failed("export", graphaxis_core::Error::from(e).text(l)),
+                })
+            });
+            return;
+        }
         // El informe es siempre claro.
         let a = Tokens::current(&self.ctx, false).accent_text;
         let accent = [a.r(), a.g(), a.b()];
         let (masks, seed) = (s.masks.clone(), s.seed);
         let (communities, findings) = (s.communities.clone(), s.findings.clone());
         let (impact, curves) = (s.impact.clone(), s.curves.clone());
+        let compare = s.compare.clone();
         self.spawn("export", move || {
             let write = || -> graphaxis_core::Result<()> {
                 let file = || std::fs::File::create(&path).map(std::io::BufWriter::new);
                 match f {
                     Format::NodesCsv => io::write_nodes_csv(file()?, &g, Some(&positions)),
                     Format::EdgesCsv => io::write_edges_csv(file()?, &g),
+                    Format::ChangesCsv => match &compare {
+                        Some(c) => io::write_changes_csv(file()?, &g, &c.other, &c.result),
+                        None => Ok(()),
+                    },
                     Format::GraphMl => {
                         io::write_graphml(&path, &g, Some(&positions), colors.as_deref())
                     }
@@ -109,6 +132,7 @@ impl App {
                             findings: &findings,
                             impact: impact.as_ref(),
                             curves: &curves,
+                            compare: compare.as_ref().map(|c| (&*c.name, &*c.other, &*c.result)),
                             top: 15,
                             accent,
                         };
@@ -119,7 +143,7 @@ impl App {
                         };
                         Ok(std::fs::write(&path, text)?)
                     }
-                    Format::Png => Ok(()),
+                    Format::Png | Format::Svg => Ok(()),
                 }
             };
             Some(match write() {
@@ -174,8 +198,37 @@ impl App {
             .data_mut(|d| d.insert_temp(egui::Id::unique("png-scale"), x));
     }
 
-    /// Texto de la exportación, maquetado en un contexto propio.
+    /// Vista del lienzo en SVG. La escritura se deja para otro hilo.
+    pub fn svg(&self, s: &SharedGraphState) -> impl FnOnce() -> String + Send + 'static {
+        let params = self.frame_params(s, self.canvas, 1.0);
+        let (shapes, mut textures, ..) = self.overlay_shapes(s, 1.0);
+        // En SVG el texto no usa texturas.
+        textures.clear();
+        let (scene, pos) = (self.scene.clone(), self.positions.clone());
+        let title = s.name.clone();
+        move || crate::svg::document(&title, &scene, &pos, &params, &shapes)
+    }
+
     fn overlay(&self, s: &SharedGraphState, scale: f32) -> Overlay {
+        let (shapes, textures, scale, ctx) = self.overlay_shapes(s, scale);
+        Overlay {
+            shapes: ctx.tessellate(shapes, scale),
+            textures,
+            scale,
+        }
+    }
+
+    /// Texto de la exportación, maquetado en un contexto propio.
+    fn overlay_shapes(
+        &self,
+        s: &SharedGraphState,
+        scale: f32,
+    ) -> (
+        Vec<egui::epaint::ClippedShape>,
+        egui::TexturesDelta,
+        f32,
+        egui::Context,
+    ) {
         let ctx = egui::Context::default();
         theme::install(&ctx, self.settings.accent);
         ctx.add_font_provider(std::sync::Arc::new(
@@ -200,19 +253,15 @@ impl App {
             });
             textures.append(std::mem::take(&mut out.textures_delta));
         }
-        Overlay {
-            shapes: ctx.tessellate(out.shapes, out.pixels_per_point),
-            textures,
-            scale: out.pixels_per_point,
-        }
+        (out.shapes, textures, out.pixels_per_point, ctx)
     }
 
     fn paint_overlay(&self, p: &egui::Painter, s: &SharedGraphState, rect: Rect) {
         let Some(g) = &s.graph else { return };
         let t = Tokens::current(&self.ctx, self.settings.dark);
         let mut boxes: Vec<Rect> = Vec::new();
-        let l = self.lang();
-        if let Some(name) = &s.style.color_by {
+        self.paint_ghosts(p, rect, &t);
+        if let Some(name) = self.legend_title(s) {
             let rows: Vec<(String, Color32)> = match self.legend() {
                 Legend::None => Vec::new(),
                 Legend::Categories(c) => c
@@ -240,7 +289,7 @@ impl App {
                 p.text(
                     area.min + vec2(11.0, 8.0),
                     Align2::LEFT_TOP,
-                    names::column(name, l),
+                    name,
                     theme::strong(11.0),
                     t.text2,
                 );

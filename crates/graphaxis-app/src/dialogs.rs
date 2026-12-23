@@ -1,7 +1,7 @@
 //! Diálogos modales: importación, exportación, MCP, ajustes y confirmaciones.
 
 use crate::{
-    app::{App, Pending, Pick},
+    app::{App, Dest, Pending, Pick},
     build::{ColumnDraft, CombineDraft, EdgeDraft, NewDraft, QuickDraft},
     export::Format,
     icons::Icon,
@@ -72,8 +72,7 @@ pub struct ImportDraft {
     query: String,
     pub busy: bool,
     pub error: Option<String>,
-    /// Los datos se añaden al proyecto actual en lugar de sustituirlo.
-    pub combine: bool,
+    pub dest: Dest,
 }
 
 impl ImportDraft {
@@ -88,7 +87,7 @@ impl ImportDraft {
             query: String::new(),
             busy: false,
             error: None,
-            combine: false,
+            dest: Dest::Project,
         }
     }
 
@@ -103,12 +102,12 @@ impl ImportDraft {
             tables,
             busy: false,
             error: None,
-            combine: false,
+            dest: Dest::Project,
         }
     }
 
-    pub fn combined(self, combine: bool) -> Self {
-        Self { combine, ..self }
+    pub fn into_dest(self, dest: Dest) -> Self {
+        Self { dest, ..self }
     }
 
     pub fn set_nodes(&mut self, path: PathBuf, t: RawTable) {
@@ -233,14 +232,14 @@ impl App {
     fn import_dialog(&mut self, ui: &mut Ui, mut d: Box<ImportDraft>) -> Next {
         let l = self.lang();
         let t = Tokens::of(ui);
-        if d.combine {
-            title(
-                ui,
-                l.t("Añadir datos al proyecto", "Add data to the project"),
-            );
-        } else {
-            title(ui, l.t("Importar datos", "Import data"));
-        }
+        title(
+            ui,
+            match d.dest {
+                Dest::Project => l.t("Importar datos", "Import data"),
+                Dest::Combine => l.t("Añadir datos al proyecto", "Add data to the project"),
+                Dest::Compare => l.t("Comparar con otros datos", "Compare with other data"),
+            },
+        );
         ui.add(
             egui::Label::new(
                 RichText::new(d.path.display().to_string())
@@ -366,8 +365,10 @@ impl App {
             && !d.mapping.target.is_empty();
         let ok = if d.busy {
             l.t("Importando…", "Importing…")
-        } else if d.combine {
+        } else if d.dest == Dest::Combine {
             l.t("Continuar", "Continue")
+        } else if d.dest == Dest::Compare {
+            l.t("Comparar", "Compare")
         } else {
             l.t("Importar", "Import")
         };
@@ -394,6 +395,9 @@ impl App {
         let t = Tokens::of(ui);
         title(ui, l.t("Exportar", "Export"));
         for k in Format::ALL {
+            if k == Format::ChangesCsv && s.compare.is_none() {
+                continue;
+            }
             if widgets::radio(ui, f == k, k.name(l)).clicked() {
                 f = k;
             }

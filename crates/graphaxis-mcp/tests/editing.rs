@@ -8,7 +8,10 @@ use graphaxis_core::{
     view::{metric, AttrFilter, AttrOp, Finding, FindingKind, Palette},
     ColumnType, Edit, Graph, GraphBuilder, On, Rng, Value,
 };
-use graphaxis_mcp::{jobs, Job, JobInput, SharedGraphState};
+use graphaxis_mcp::{
+    jobs::{self, Structure},
+    Job, JobInput, SharedGraphState,
+};
 
 fn demo() -> SharedGraphState {
     let d = Demo::SupplyChain;
@@ -33,6 +36,90 @@ const PAGERANK: Job = Job::PageRank {
 
 fn graph(s: &SharedGraphState) -> &Graph {
     s.graph.as_ref().unwrap()
+}
+
+fn small(directed: bool, edges: &[(&str, &str, f32)]) -> SharedGraphState {
+    let mut b = GraphBuilder::new("t", directed);
+    for &(x, y, w) in edges {
+        let (x, y) = (b.node(x), b.node(y));
+        b.edge(x, y, w);
+    }
+    let mut s = SharedGraphState::default();
+    let g = b.finish(vec![], vec![]).unwrap();
+    s.load(g, Source::Embedded, Mapping::default());
+    s
+}
+
+#[test]
+fn structure_results_respect_masks_and_report_cycles() {
+    let mut s = small(true, &[("a", "b", 2.0), ("b", "c", 3.0), ("c", "a", 1.0)]);
+    let exec = |s: &mut SharedGraphState, j: Job| {
+        let out = jobs::execute(&j, &JobInput::capture(s).unwrap(), &Task::default()).unwrap();
+        assert!(jobs::apply(s, &j, &out));
+        out.structure.unwrap()
+    };
+    let Structure::Blocked(c) = exec(&mut s, Job::Topological) else {
+        panic!()
+    };
+    assert_eq!(c[0].nodes, [0, 1, 2]);
+    assert_eq!(
+        (s.findings.len(), s.findings[0].kind),
+        (1, FindingKind::Cycle)
+    );
+    assert!(graph(&s).nodes.data(metric::TOPO_ORDER).is_none());
+    // Sin la arista que cierra el ciclo sí hay orden.
+    s.set_dropped(&[], &[2]);
+    assert!(matches!(
+        exec(&mut s, Job::Topological),
+        Structure::Sorted(o) if o == [0, 1, 2]
+    ));
+    let Structure::Critical(p) = exec(&mut s, Job::CriticalPath) else {
+        panic!()
+    };
+    assert_eq!((p.length, p.nodes.len()), (5.0, 3));
+    let c = graph(&s).edges.data(metric::CRITICAL).unwrap();
+    assert_eq!(
+        [0, 1, 2].map(|e| c.num(e)),
+        [Some(1.0), Some(1.0), Some(0.0)]
+    );
+    // Con el ciclo de vuelta, los resultados anteriores se retiran.
+    s.set_dropped(&[], &[]);
+    exec(&mut s, Job::Topological);
+    exec(&mut s, Job::CriticalPath);
+    assert!(graph(&s).nodes.data(metric::TOPO_ORDER).is_none());
+    assert!(graph(&s).edges.data(metric::CRITICAL).is_none());
+    for maximum in [false, true] {
+        let Structure::Forest(f) = exec(&mut s, Job::Forest { maximum }) else {
+            panic!()
+        };
+        assert_eq!(f.total, if maximum { 5.0 } else { 3.0 });
+    }
+    assert!(graph(&s).edges.data(metric::FOREST).is_some());
+    assert!(graph(&s).edges.data(metric::FOREST_MAX).is_some());
+}
+
+#[test]
+fn comparison_follows_edits_and_undo() {
+    use graphaxis_core::compare::Change;
+    let mut s = small(true, &[("a", "b", 2.0), ("b", "c", 3.0)]);
+    let other = std::sync::Arc::new(graph(&s).clone());
+    s.set_compare("antes".into(), other);
+    let count = |s: &SharedGraphState| {
+        let r = &s.compare.as_ref().unwrap().result;
+        Change::ALL.map(|c| r.count(On::Nodes, c) + r.count(On::Edges, c))
+    };
+    assert_eq!(count(&s), [0, 0, 0]);
+    assert!(!s.dirty);
+    s.apply_edit("x", "x", |e| {
+        let d = e.add_node("d", None)?;
+        e.add_edge(0, d, 1.0)?;
+        e.set_weight(0, 9.0)?;
+        e.remove_node(2)
+    })
+    .unwrap();
+    assert_eq!(count(&s), [2, 2, 1]);
+    s.undo().unwrap();
+    assert_eq!(count(&s), [0, 0, 0]);
 }
 
 /// Hash recalculado, sin fiarse del que se hereda al deshacer.

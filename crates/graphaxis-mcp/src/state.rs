@@ -6,6 +6,7 @@ use graphaxis_algo::{
     resilience::{Curve, Impact},
 };
 use graphaxis_core::{
+    compare::{self, Comparison},
     filter,
     io::Mapping,
     project::Source,
@@ -55,6 +56,18 @@ pub struct LogEntry {
 pub struct MetricNote {
     pub exact: bool,
     pub pivots: usize,
+    /// Falso si el método iterativo agotó sus iteraciones.
+    pub converged: bool,
+}
+
+impl Default for MetricNote {
+    fn default() -> Self {
+        Self {
+            exact: true,
+            pivots: 0,
+            converged: true,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -76,6 +89,14 @@ impl Focus {
     pub fn is_empty(&self) -> bool {
         self.nodes.is_empty() && self.edges.is_empty()
     }
+}
+
+/// Comparación activa con otro grafo, que hace de referencia.
+#[derive(Clone)]
+pub struct Compared {
+    pub name: String,
+    pub other: Arc<Graph>,
+    pub result: Arc<Comparison>,
 }
 
 const MAX_LOG: usize = 500;
@@ -108,6 +129,7 @@ pub struct SharedGraphState {
     pub impact: Option<Impact>,
     pub curves: Vec<Curve>,
     pub notes: HashMap<String, MetricNote>,
+    pub compare: Option<Compared>,
     pub frames: Option<Arc<PositionFrames>>,
     pub log: Vec<LogEntry>,
     pub dirty: bool,
@@ -162,6 +184,7 @@ impl Default for SharedGraphState {
             impact: None,
             curves: Vec::new(),
             notes: HashMap::new(),
+            compare: None,
             frames: None,
             log: Vec::new(),
             dirty: false,
@@ -206,6 +229,11 @@ impl SharedGraphState {
             kind: self.force.kind,
             ..Default::default()
         };
+        if graph.node_count() < 100 {
+            // Con los valores generales, los nodos de un grafo pequeño se pisan.
+            self.force.prevent_overlap = true;
+            self.force.scaling = 200.0;
+        }
         self.source = source;
         self.mapping = mapping;
         self.filters = FilterState::default();
@@ -219,6 +247,7 @@ impl SharedGraphState {
         self.impact = None;
         self.curves.clear();
         self.notes.clear();
+        self.compare = None;
         self.frames = None;
         self.history.clear();
         self.stale = Stale::default();
@@ -241,6 +270,14 @@ impl SharedGraphState {
         self.load_revision += 1;
         self.touch();
         self.dirty = false;
+    }
+
+    /// Abre un grafo creado en la aplicación, sin archivo de origen.
+    pub fn create(&mut self, graph: Graph) {
+        let n = graph.node_count();
+        self.load(graph, Source::Embedded, Mapping::default());
+        self.force.prevent_overlap = true;
+        self.force.scaling = if n > 300 { 40.0 } else { 200.0 };
     }
 
     /// Reevalúa los filtros sobre las máscaras.
@@ -279,6 +316,23 @@ impl SharedGraphState {
             self.impact = None;
         }
         self.touch();
+    }
+
+    /// Compara con `other`; el resultado se mantiene al día al editar.
+    pub fn set_compare(&mut self, name: String, other: Arc<Graph>) {
+        if let Some(g) = &self.graph {
+            self.compare = Some(Compared {
+                name,
+                result: Arc::new(compare::compare(g, &other)),
+                other,
+            });
+            self.version += 1;
+        }
+    }
+
+    pub fn clear_compare(&mut self) {
+        self.compare = None;
+        self.version += 1;
     }
 
     pub fn has_drops(&self) -> bool {

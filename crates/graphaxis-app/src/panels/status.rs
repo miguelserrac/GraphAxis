@@ -173,6 +173,12 @@ pub fn name_of(key: &str, l: graphaxis_core::view::Lang) -> String {
         Job::Outliers { threshold: 0.0 },
         Job::Impact,
         Job::Percolation(Default::default()),
+        Job::Eigenvector,
+        Job::Katz { alpha: None },
+        Job::Topological,
+        Job::CriticalPath,
+        Job::Forest { maximum: false },
+        Job::Forest { maximum: true },
     ];
     all.iter()
         .map(|j| (j.key(), names::job(j, l)))

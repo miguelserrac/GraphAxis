@@ -163,6 +163,19 @@ impl App {
         {
             self.exec(s, Cmd::Combine);
         }
+        if Btn::new(l.t("Comparar con otro archivo", "Compare with another file"))
+            .with(Icon::Compare)
+            .active(s.compare.is_some())
+            .full()
+            .hint(l.t(
+                "Muestra qué se ha añadido, eliminado o modificado respecto a otro proyecto o archivo",
+                "Shows what was added, removed or modified versus another project or file",
+            ))
+            .show(ui)
+            .clicked()
+        {
+            self.exec(s, Cmd::Compare);
+        }
 
         section(ui, l.t("Apariencia", "Appearance"));
         let w = |ui: &Ui| ui.available_width();
@@ -579,7 +592,12 @@ impl App {
     fn job_row(&mut self, ui: &mut Ui, s: &mut SharedGraphState, job: Job, hint: &str) {
         let l = self.lang();
         let t = Tokens::of(ui);
-        let (key, name) = (job.key(), names::job(&job, l));
+        let key = job.key();
+        let name = match job {
+            Job::Forest { maximum: false } => l.t("Árbol mínimo", "Minimum tree"),
+            Job::Forest { maximum: true } => l.t("Árbol máximo", "Maximum tree"),
+            _ => names::job(&job, l),
+        };
         if self.progress_row(ui, key, name) {
             return;
         }
@@ -594,6 +612,14 @@ impl App {
                     self.run(s, job);
                 }
                 if let Some(ms) = self.done.get(key) {
+                    let loose = s.notes.get(key).is_some_and(|n| !n.converged);
+                    if loose {
+                        ui.label(RichText::new("≈").color(t.warn_text()))
+                            .on_hover_text(l.t(
+                                "No convergió: los valores son orientativos",
+                                "Did not converge: values are indicative",
+                            ));
+                    }
                     ui.label(
                         RichText::new(millis(*ms))
                             .font(theme::mono(10.5))
@@ -742,6 +768,22 @@ impl App {
                 ),
             ),
             (
+                Job::Eigenvector,
+                l.t(
+                    "Importancia por estar junto a nodos importantes",
+                    "Importance from being next to important nodes",
+                ),
+            ),
+            (
+                Job::Katz {
+                    alpha: self.forms.alpha(),
+                },
+                l.t(
+                    "Como el autovector, contando también los caminos largos",
+                    "Like eigenvector, also counting longer walks",
+                ),
+            ),
+            (
                 Job::Degree,
                 l.t("Conexiones y suma de pesos", "Connections and weight sum"),
             ),
@@ -781,6 +823,65 @@ impl App {
                 "Nodos muestreados por encima de 5000 nodos",
                 "Nodes sampled above 5000 nodes",
             ));
+            field(ui, l.t("Atenuación α", "Attenuation α"), |ui| {
+                let auto = l.t("automática", "automatic");
+                ui.add(
+                    DragValue::new(&mut self.forms.katz)
+                        .range(0.0..=10.0)
+                        .speed(0.002)
+                        .custom_formatter(
+                            |x, _| {
+                                if x > 0.0 {
+                                    fmt_num(x)
+                                } else {
+                                    auto.to_owned()
+                                }
+                            },
+                        ),
+                )
+            })
+            .on_hover_text(l.t(
+                "Solo para Katz. Con 0 se elige un valor que converge",
+                "Katz only. With 0, a converging value is chosen",
+            ));
+        });
+
+        section(ui, l.t("Estructura", "Structure"));
+        let jobs = [
+            (
+                Job::Topological,
+                l.t(
+                    "Ordena los nodos para que cada arista vaya hacia delante",
+                    "Sorts nodes so that every edge points forward",
+                ),
+            ),
+            (
+                Job::CriticalPath,
+                l.t(
+                    "Camino con la mayor suma de pesos, sin ciclos",
+                    "Path with the largest weight sum, without cycles",
+                ),
+            ),
+            (
+                Job::Forest { maximum: false },
+                l.t(
+                    "Árbol de expansión: conecta todo con el menor peso total",
+                    "Spanning tree: connects everything with the least total weight",
+                ),
+            ),
+            (
+                Job::Forest { maximum: true },
+                l.t(
+                    "Árbol de expansión: conecta todo con el mayor peso total",
+                    "Spanning tree: connects everything with the most total weight",
+                ),
+            ),
+        ];
+        card(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 3.0;
+            for (j, hint) in jobs {
+                self.job_row(ui, s, j, hint);
+            }
         });
 
         section(ui, l.t("Comunidades", "Communities"));

@@ -5,13 +5,14 @@
 
 use crate::state::{CommunitySummary, MetricNote, SharedGraphState};
 use graphaxis_algo::{
-    anomaly::{self, BrokerParams, CycleParams, PassThroughParams},
+    anomaly::{self, BrokerParams, Cycle, CycleParams, Cycles, PassThroughParams},
     centrality::{self, PageRankParams, SampleParams},
     community::{self, Method},
     connectivity,
     flow::{self, MaxFlow},
     paths::{self, Path},
     resilience::{self, Curve, CurveParams, Impact},
+    structure::{self, CriticalPath, Forest, Order},
     AlgoError, AlgoResult, Task,
 };
 use graphaxis_core::{
@@ -36,6 +37,11 @@ pub enum Job {
     },
     Harmonic {
         pivots: usize,
+    },
+    Eigenvector,
+    /// Sin `alpha` se elige un valor que converge.
+    Katz {
+        alpha: Option<f64>,
     },
     KCore,
     Clustering,
@@ -63,6 +69,21 @@ pub enum Job {
     },
     Impact,
     Percolation(CurveParams),
+    Topological,
+    CriticalPath,
+    Forest {
+        maximum: bool,
+    },
+}
+
+/// Resultado de un análisis de estructura.
+#[derive(Clone, Debug)]
+pub enum Structure {
+    Sorted(Vec<u32>),
+    Critical(CriticalPath),
+    Forest(Forest),
+    /// Ciclos que impiden ordenar el grafo.
+    Blocked(Vec<Cycle>),
 }
 
 impl Job {
@@ -87,6 +108,12 @@ impl Job {
             Self::Outliers { .. } => "outliers",
             Self::Impact => "impact",
             Self::Percolation(_) => "percolation",
+            Self::Eigenvector => "eigenvector",
+            Self::Katz { .. } => "katz",
+            Self::Topological => "topological",
+            Self::CriticalPath => "critical_path",
+            Self::Forest { maximum: false } => "forest_min",
+            Self::Forest { maximum: true } => "forest_max",
         }
     }
 }
@@ -127,6 +154,9 @@ pub struct JobOutput {
     pub curves: Option<Vec<Curve>>,
     pub paths: Option<Vec<Path>>,
     pub flow: Option<MaxFlow>,
+    pub structure: Option<Structure>,
+    /// Atenuación usada por Katz.
+    pub alpha: Option<f64>,
     /// Recuento total cuando los hallazgos están recortados.
     pub total: usize,
     pub truncated: bool,
@@ -197,9 +227,57 @@ pub fn execute(job: &Job, input: &JobInput, task: &Task) -> AlgoResult<JobOutput
             let note = MetricNote {
                 exact: r.exact,
                 pivots: r.pivots,
+                ..Default::default()
             };
             o.notes = vec![(name, note)];
             o.node_columns = vec![(name, ColumnData::Float64(r.values))];
+        }
+        Job::Eigenvector | Job::Katz { .. } => {
+            let (name, r) = if let Job::Katz { alpha } = job {
+                let k = centrality::katz(&v, *alpha, task)?;
+                o.alpha = Some(k.alpha);
+                (metric::KATZ, (k.values, k.converged))
+            } else {
+                let r = centrality::eigenvector(&v, task)?;
+                (metric::EIGENVECTOR, (r.values, r.converged))
+            };
+            let note = MetricNote {
+                converged: r.1,
+                ..Default::default()
+            };
+            o.notes = vec![(name, note)];
+            o.node_columns = vec![(name, ColumnData::Float64(r.0))];
+        }
+        Job::Topological => {
+            o.structure = Some(match structure::topological_order(&v, task)? {
+                Order::Sorted(order) => {
+                    let ranks = ColumnData::Int64(structure::ranks(v.n(), &order));
+                    o.node_columns = vec![(metric::TOPO_ORDER, ranks)];
+                    Structure::Sorted(order)
+                }
+                Order::Blocked(c) => Structure::Blocked(c),
+            });
+        }
+        Job::CriticalPath => {
+            o.structure = Some(match structure::critical_path(&v, task)? {
+                Ok(p) => {
+                    let on = BitSet::from_indices(v.m(), p.edges.iter().copied());
+                    o.edge_columns = vec![(metric::CRITICAL, ColumnData::Bool(on))];
+                    Structure::Critical(p)
+                }
+                Err(c) => Structure::Blocked(c),
+            });
+        }
+        Job::Forest { maximum } => {
+            let f = structure::spanning_forest(&v, *maximum, task)?;
+            let on = BitSet::from_indices(v.m(), f.edges.iter().copied());
+            let name = if *maximum {
+                metric::FOREST_MAX
+            } else {
+                metric::FOREST
+            };
+            o.edge_columns = vec![(name, ColumnData::Bool(on))];
+            o.structure = Some(Structure::Forest(f));
         }
         Job::KCore => {
             o.node_columns = vec![(metric::KCORE, ColumnData::Int64(centrality::k_core(&v)))];
@@ -306,6 +384,7 @@ pub fn execute(job: &Job, input: &JobInput, task: &Task) -> AlgoResult<JobOutput
             let note = MetricNote {
                 exact: b.exact,
                 pivots: b.pivots,
+                ..Default::default()
             };
             o.notes.push((metric::BETWEENNESS, note));
             o.node_columns
@@ -340,6 +419,10 @@ pub fn execute(job: &Job, input: &JobInput, task: &Task) -> AlgoResult<JobOutput
             };
             o.curves = Some(resilience::percolation(&v, &p, task)?);
         }
+    }
+    if let Some(Structure::Blocked(c)) = &o.structure {
+        o.total = c.len();
+        o.truncated = c.len() > MAX_FINDINGS;
     }
     if task.is_cancelled() {
         return Err(AlgoError::Cancelled);
@@ -405,6 +488,9 @@ pub fn apply(s: &mut SharedGraphState, job: &Job, o: &JobOutput) -> bool {
     if let Some((kinds, f)) = &o.findings {
         s.replace_findings(kinds, f.clone());
     }
+    if let Some(Structure::Blocked(c)) = &o.structure {
+        block(s, job, c);
+    }
     if let Some(c) = &o.communities {
         s.communities = Some(c.clone());
         // Los identificadores de comunidad anteriores ya no son válidos.
@@ -419,4 +505,33 @@ pub fn apply(s: &mut SharedGraphState, job: &Job, o: &JobOutput) -> bool {
     }
     s.touch();
     true
+}
+
+/// Con ciclos no hay orden ni ruta: el resultado anterior deja de valer y los
+/// ciclos se añaden a los hallazgos, salvo que ya haya una búsqueda de ciclos.
+fn block(s: &mut SharedGraphState, job: &Job, found: &[Cycle]) {
+    let name = match job {
+        Job::Topological => metric::TOPO_ORDER,
+        _ => metric::CRITICAL,
+    };
+    s.stale.metrics.remove(name);
+    if let Some(g) = &mut s.graph {
+        for t in [&mut g.nodes, &mut g.edges] {
+            if t.metrics().any(|c| &*c.name == name) {
+                t.remove(name);
+            }
+        }
+    }
+    let kinds = [FindingKind::Cycle];
+    if s.stale.findings.contains(&FindingKind::Cycle)
+        || !s.findings.iter().any(|f| f.kind == FindingKind::Cycle)
+    {
+        let c = Cycles {
+            cycles: found.iter().take(MAX_FINDINGS).cloned().collect(),
+            found: found.len(),
+            truncated: false,
+        };
+        s.stale.findings.retain(|k| *k != FindingKind::Cycle);
+        s.replace_findings(&kinds, anomaly::cycle_findings(&c));
+    }
 }

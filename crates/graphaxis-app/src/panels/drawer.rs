@@ -2,8 +2,10 @@
 
 use crate::{
     app::{finding_title, App, Cmd},
+    compare::{fields_text, item_name, plural, tint},
     edit::Role,
     editors::expected,
+    export::Format,
     icons::Icon,
     interact::select_all,
     names,
@@ -12,7 +14,7 @@ use crate::{
         status::thousands,
     },
     theme::{self, Tokens},
-    widgets::{self, menu_item, tabs, Btn, Kind},
+    widgets::{self, combo, menu_item, tabs, Btn, Kind},
 };
 use egui::{
     vec2, Align, Align2, Frame, Id, Key as Press, Layout, Margin, Modifiers, RichText, ScrollArea,
@@ -20,7 +22,13 @@ use egui::{
 };
 use egui_extras::{Column, TableBuilder};
 use graphaxis_algo::report::{details_text, finding_name, fmt_num};
-use graphaxis_core::{edit::On, sheet::Field, view::Lang, ColumnData, ColumnType, Graph, Value};
+use graphaxis_core::{
+    compare::{Change, Item},
+    edit::On,
+    sheet::Field,
+    view::Lang,
+    ColumnData, ColumnType, Graph, Value,
+};
 use graphaxis_mcp::SharedGraphState;
 use std::sync::Arc;
 
@@ -30,6 +38,8 @@ pub enum Tab {
     Nodes,
     Edges,
     Findings,
+    /// Comparación con otro grafo.
+    Changes,
     Log,
 }
 
@@ -62,6 +72,8 @@ pub struct TableState {
     /// La celda elegida pasa a edición en cuanto se dibuje.
     pending_edit: bool,
     editing: Option<Draft>,
+    /// Tipo de cambio que se lista en una comparación.
+    change: Option<Change>,
 }
 
 /// Celda que se está escribiendo.
@@ -366,7 +378,10 @@ impl App {
                 format!(" ({})", thousands(x))
             }
         };
-        let items = [
+        if s.compare.is_none() && self.table.tab == Tab::Changes {
+            self.table.tab = Tab::Nodes;
+        }
+        let mut items = vec![
             (Tab::Nodes, l.t("Nodos", "Nodes").to_owned()),
             (Tab::Edges, l.t("Aristas", "Edges").to_owned()),
             (
@@ -378,6 +393,14 @@ impl App {
                 format!("{}{}", l.t("Registro MCP", "MCP log"), n(s.log.len())),
             ),
         ];
+        if let Some(c) = &s.compare {
+            let text = format!(
+                "{}{}",
+                l.t("Comparación", "Comparison"),
+                n(c.result.items.len())
+            );
+            items.insert(3, (Tab::Changes, text));
+        }
         Frame::new()
             .inner_margin(Margin::symmetric(8, 0))
             .show(ui, |ui| {
@@ -412,6 +435,8 @@ impl App {
                             if s.graph.is_some() {
                                 self.row_buttons(ui, s);
                             }
+                        } else if self.table.tab == Tab::Changes {
+                            self.change_buttons(ui);
                         } else if self.table.tab == Tab::Log
                             && !s.log.is_empty()
                             && Btn::new(l.t("Vaciar", "Clear"))
@@ -442,7 +467,123 @@ impl App {
             Tab::Nodes => self.data_table(ui, s, &g, On::Nodes),
             Tab::Edges => self.data_table(ui, s, &g, On::Edges),
             Tab::Findings => self.finding_table(ui, s, &g),
+            Tab::Changes => self.change_table(ui, s, &g),
             Tab::Log => self.log_table(ui, s),
+        }
+    }
+
+    fn change_buttons(&mut self, ui: &mut Ui) {
+        let l = self.lang();
+        if Btn::new(l.t("Cerrar", "Close"))
+            .with(Icon::Close)
+            .kind(Kind::Ghost)
+            .height(24.0)
+            .hint(l.t("Terminar la comparación", "End the comparison"))
+            .show(ui)
+            .clicked()
+        {
+            self.later(Cmd::CloseCompare);
+        }
+        if Btn::new("CSV")
+            .with(Icon::Export)
+            .kind(Kind::Ghost)
+            .height(24.0)
+            .hint(l.t("Exportar los cambios", "Export the changes"))
+            .show(ui)
+            .clicked()
+        {
+            self.later(Cmd::ExportAs(Format::ChangesCsv));
+        }
+        let mut items = vec![(None, l.t("Todo", "All").to_owned())];
+        items.extend(Change::ALL.map(|c| (Some(c), plural(c, l).to_owned())));
+        combo(ui, "change", &mut self.table.change, &items, 130.0);
+    }
+
+    fn change_table(&mut self, ui: &mut Ui, s: &mut SharedGraphState, g: &Graph) {
+        let l = self.lang();
+        let t = Tokens::of(ui);
+        let Some(c) = s.compare.clone() else { return };
+        let want = self.table.change;
+        let rows: Vec<&Item> = c
+            .result
+            .items
+            .iter()
+            .filter(|i| want.is_none_or(|w| i.change == w))
+            .collect();
+        // Los campos que solo tiene un lado explican cambios en todas las filas.
+        if !c.result.columns.is_empty() {
+            let list = |here: bool| {
+                let it = c.result.columns.iter().filter(|x| x.2 == here);
+                let v: Vec<String> = it.map(|x| names::column(&x.1, l)).collect();
+                v.join(", ")
+            };
+            let (new, gone) = (list(true), list(false));
+            let mut text = String::new();
+            if !new.is_empty() {
+                text = format!("{}: {new}", l.t("Campos añadidos", "Added fields"));
+            }
+            if !gone.is_empty() {
+                let sep = if text.is_empty() { "" } else { " · " };
+                text += &format!(
+                    "{sep}{}: {gone}",
+                    l.t("Campos eliminados", "Removed fields")
+                );
+            }
+            ui.horizontal(|ui| {
+                ui.add_space(10.0);
+                ui.add(egui::Label::new(RichText::new(text).size(11.5).color(t.text2)).truncate());
+            });
+        }
+        if rows.is_empty() {
+            let text = if c.result.items.is_empty() {
+                l.t(
+                    "Los nodos y las aristas son iguales",
+                    "Nodes and edges are the same",
+                )
+            } else {
+                l.t("No hay cambios de este tipo", "No changes of this kind")
+            };
+            widgets::empty(ui, text);
+            return;
+        }
+        let mut open = None;
+        let h = ui.available_height();
+        builder(ui, "changes", h)
+            .column(Column::initial(120.0).clip(true))
+            .column(Column::initial(70.0).clip(true))
+            .column(Column::initial(280.0).clip(true))
+            .column(Column::remainder().clip(true))
+            .header(24.0, |mut h| {
+                for x in [
+                    l.t("Cambio", "Change"),
+                    l.t("Tipo", "Type"),
+                    l.t("Elemento", "Item"),
+                    l.t("Detalle", "Details"),
+                ] {
+                    h.col(|ui| title(ui, x));
+                }
+            })
+            .body(|body| {
+                body.rows(ROW, rows.len(), |mut row| {
+                    let i = rows[row.index()];
+                    row.col(|ui| {
+                        widgets::swatch(ui, tint(i.change, &t));
+                        ui.label(RichText::new(i.change.name(l)).size(12.0));
+                    });
+                    let kind = match i.on {
+                        On::Nodes => l.t("Nodo", "Node"),
+                        On::Edges => l.t("Arista", "Edge"),
+                    };
+                    row.col(|ui| text(ui, kind, false, true, false));
+                    row.col(|ui| text(ui, &item_name(g, &c.other, i), false, false, false));
+                    row.col(|ui| text(ui, &fields_text(&i.fields, l), true, false, false));
+                    if row.response().clicked() {
+                        open = Some(i.clone());
+                    }
+                });
+            });
+        if let Some(i) = open {
+            self.show_change(s, &i);
         }
     }
 

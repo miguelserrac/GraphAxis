@@ -5,6 +5,7 @@ mod app;
 mod build;
 mod canvas;
 mod chart;
+mod compare;
 mod dialogs;
 mod edit;
 mod editors;
@@ -16,6 +17,7 @@ mod palette;
 mod panels;
 mod scene;
 mod settings;
+mod svg;
 mod theme;
 mod widgets;
 

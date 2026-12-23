@@ -3,6 +3,8 @@
 use super::RawTable;
 use crate::{
     columns::{decimal_comma, ColumnData, TextBuilder, TextColumn},
+    compare::{Change, Comparison},
+    edit::On,
     error::{Error, Result},
     graph::Graph,
     table::Table,
@@ -190,6 +192,49 @@ pub fn write_edges_csv<W: Write>(out: W, g: &Graph) -> Result<()> {
     )
 }
 
+/// Exporta una comparación, con una fila por dato cambiado.
+pub fn write_changes_csv<W: Write>(out: W, now: &Graph, old: &Graph, c: &Comparison) -> Result<()> {
+    let mut w = csv::Writer::from_writer(out);
+    w.write_record([
+        "change", "element", "id", "source", "target", "field", "before", "after",
+    ])?;
+    for i in &c.items {
+        let g = if i.change == Change::Removed {
+            old
+        } else {
+            now
+        };
+        let (kind, ends) = match i.on {
+            On::Nodes => ("node", [g.id(i.row), "", ""]),
+            On::Edges => {
+                let e = i.row as usize;
+                let (a, b) = (g.topo.edge_sources[e], g.topo.edge_targets[e]);
+                ("edge", ["", g.id(a), g.id(b)])
+            }
+        };
+        let mut row = |field: &str, before: &str, after: &str| {
+            w.write_record([
+                i.change.key(),
+                kind,
+                ends[0],
+                ends[1],
+                ends[2],
+                field,
+                before,
+                after,
+            ])
+        };
+        if i.fields.is_empty() {
+            row("", "", "")?;
+        }
+        for f in &i.fields {
+            row(&f.name, &f.before.text(), &f.after.text())?;
+        }
+    }
+    w.flush()?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -207,6 +252,30 @@ mod tests {
         assert_eq!(t.names, ["col1", "col2", "col3"]);
         assert_eq!(t.rows(), 2);
         assert!(t.cols[2].is_null(1));
+    }
+
+    #[test]
+    fn changes_have_one_row_per_field() {
+        let g = |w: f32, last: &str| {
+            let mut b = crate::GraphBuilder::new("t", true);
+            let (x, y, z) = (b.node("a,1"), b.node("b"), b.node(last));
+            b.edge(x, y, w);
+            b.edge(y, z, 1.0);
+            b.finish(vec![], vec![]).unwrap()
+        };
+        let (now, old) = (g(2.5, "c"), g(1.0, "d"));
+        let c = crate::compare::compare(&now, &old);
+        let mut out = Vec::new();
+        write_changes_csv(&mut out, &now, &old, &c).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "change,element,id,source,target,field,before,after\n\
+             added,node,c,,,,,\n\
+             removed,node,d,,,,,\n\
+             added,edge,,b,c,,,\n\
+             removed,edge,,b,d,,,\n\
+             modified,edge,,\"a,1\",b,weight,1,2.5\n"
+        );
     }
 
     #[test]

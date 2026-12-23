@@ -2,13 +2,14 @@
 
 use crate::{
     build::CombineDraft,
+    compare::Ghosts,
     dialogs::{Dialog, ImportDraft},
     edit::{Autosave, Recalc, Role},
     export::Format,
     interact::{Editing, Tool},
     names,
     palette::PaletteState,
-    panels::{drawer::TableState, left::LeftTab},
+    panels::{drawer::TableState, left::LeftTab, status::thousands},
     scene::{self, Coloring, Legend},
     settings::Settings,
     theme::{Accent, Tokens},
@@ -37,7 +38,8 @@ use graphaxis_layout::{
     structural, LayoutEngine,
 };
 use graphaxis_mcp::{
-    jobs, recovery, Hub, Job, JobInput, JobOutput, McpConfig, McpServer, Shared, SharedGraphState,
+    jobs::{self, Structure},
+    recovery, Hub, Job, JobInput, JobOutput, McpConfig, McpServer, Shared, SharedGraphState,
     VisualCommand,
 };
 use graphaxis_render::{camera, Camera, GraphRenderer, Scene, SpatialGrid};
@@ -55,11 +57,14 @@ pub enum Cmd {
     Import,
     /// Combina otro archivo con el grafo actual.
     Combine,
+    Compare,
+    CloseCompare,
     Open,
     OpenPath(PathBuf),
     Save,
     SaveAs,
     Export,
+    ExportAs(Format),
     Demo(Demo),
     /// Número de pasos.
     Undo(usize),
@@ -124,10 +129,22 @@ pub enum Cmd {
     Recover(recovery::Copy),
 }
 
+/// Para qué se lee un archivo de datos.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dest {
+    /// Sustituye al proyecto actual.
+    Project,
+    /// Se añade al actual.
+    Combine,
+    /// Sirve de referencia para compararlo con el actual.
+    Compare,
+}
+
 /// Qué hacer con el archivo elegido en un diálogo del sistema.
 pub enum Pick {
     Import,
     Combine,
+    Compare,
     NodeTable,
     Open,
     SaveAs,
@@ -141,8 +158,8 @@ pub enum Event {
     NodeTable(PathBuf, RawTable),
     GraphReady(Box<Graph>, Source, Mapping),
     ProjectReady(Box<Loaded>, PathBuf),
-    /// Grafo que se va a combinar con el actual y su nombre.
-    CombineReady(Box<Graph>, String),
+    /// Grafo para combinar o comparar con el actual y su nombre.
+    OtherReady(Box<Graph>, String, Dest),
     Recovered(Box<Loaded>, recovery::Copy),
     Autosaved(Option<graphaxis_core::Error>),
     Saved(PathBuf, u64),
@@ -179,6 +196,8 @@ pub enum Pending {
 pub struct Forms {
     pub damping: f64,
     pub pivots: usize,
+    /// Atenuación de Katz; 0 la elige sola.
+    pub katz: f64,
     pub method: Method,
     pub resolution: f64,
     pub weighted: bool,
@@ -192,11 +211,18 @@ pub struct Forms {
     pub bookmark: String,
 }
 
+impl Forms {
+    pub fn alpha(&self) -> Option<f64> {
+        (self.katz > 0.0).then_some(self.katz)
+    }
+}
+
 impl Default for Forms {
     fn default() -> Self {
         Self {
             damping: 0.85,
             pivots: DEFAULT_PIVOTS,
+            katz: 0.0,
             method: Method::Leiden,
             resolution: 1.0,
             weighted: false,
@@ -220,6 +246,8 @@ type MapKey = (
     Option<String>,
     (Palette, bool),
     u32,
+    // Comparación activa y el idioma de su leyenda.
+    (usize, Lang),
 );
 
 /// Mapeo visual derivado de columnas; se recalcula solo si cambian.
@@ -255,6 +283,7 @@ pub struct App {
     pub radii: Arc<Vec<f32>>,
     pub ranking: Vec<u32>,
     pub bends: Vec<i8>,
+    pub ghosts: Ghosts,
     pub camera: Camera,
     /// La cámara sigue al layout hasta que el usuario la mueve.
     pub auto_fit: bool,
@@ -385,6 +414,7 @@ impl App {
             radii: Arc::default(),
             ranking: Vec::new(),
             bends: Vec::new(),
+            ghosts: Ghosts::default(),
             camera: Camera::default(),
             auto_fit: true,
             canvas: [800.0, 600.0],
@@ -433,7 +463,7 @@ impl App {
             app.dialog = Some(Dialog::Recover(copies));
         }
         if let Some(p) = open {
-            app.open_path(&p, false);
+            app.open_path(&p, Dest::Project);
         }
         Ok(app)
     }
@@ -590,6 +620,16 @@ impl App {
             return;
         }
         self.done.insert(key, out.millis);
+        if out.notes.iter().any(|n| !n.1.converged) {
+            self.error(format!(
+                "{}: {}",
+                names::job(&job, l),
+                l.t(
+                    "no ha convergido; los valores son orientativos",
+                    "did not converge; values are indicative"
+                )
+            ));
+        }
         // Un recálculo no cambia el aspecto ni la selección.
         if quiet {
             return;
@@ -666,7 +706,80 @@ impl App {
                 self.notify(t);
             }
             Job::Percolation(_) => self.settings.inspector_open = true,
+            Job::Eigenvector => size_by(s, metric::EIGENVECTOR),
+            Job::Katz { .. } => size_by(s, metric::KATZ),
+            Job::Topological | Job::CriticalPath | Job::Forest { .. } => {
+                if let Some(x) = out.structure {
+                    self.show_structure(s, name, x);
+                }
+            }
             Job::Impact => {}
+        }
+    }
+
+    fn show_structure(&mut self, s: &mut SharedGraphState, name: &str, x: Structure) {
+        let l = self.lang();
+        match x {
+            Structure::Sorted(order) => {
+                s.checkpoint("Color por orden", "Color by order");
+                s.style.color_by = Some(metric::TOPO_ORDER.into());
+                s.touch();
+                self.notify(format!("{name}: {}", names::nodes(order.len(), l)));
+            }
+            Structure::Critical(p) if p.edges.is_empty() => {
+                self.notify(l.t("No hay ninguna ruta", "There is no path"));
+            }
+            Structure::Critical(p) => {
+                self.notify(format!(
+                    "{name}: {} · {}",
+                    fmt_num(p.length),
+                    names::nodes(p.nodes.len(), l)
+                ));
+                self.focus(s, p.nodes, p.edges);
+            }
+            Structure::Forest(f) => {
+                let trees = if f.trees == 1 {
+                    l.t("árbol", "tree")
+                } else {
+                    l.t("árboles", "trees")
+                };
+                self.notify(format!(
+                    "{name}: {} · {} · {} {trees}",
+                    fmt_num(f.total),
+                    names::edges(f.edges.len(), l),
+                    thousands(f.trees)
+                ));
+                if let (Some(g), false) = (&s.graph, f.edges.is_empty()) {
+                    let ends = f.edges.iter().flat_map(|&e| {
+                        let e = e as usize;
+                        [g.topo.edge_sources[e], g.topo.edge_targets[e]]
+                    });
+                    let nodes = BitSet::from_indices(g.node_count(), ends);
+                    self.focus(s, nodes.iter().collect(), f.edges);
+                }
+            }
+            Structure::Blocked(c) => {
+                self.settings.inspector_open = true;
+                let (Some(g), Some(first)) = (&s.graph, c.first()) else {
+                    return;
+                };
+                let mut path: Vec<&str> = first.nodes.iter().take(6).map(|&u| g.label(u)).collect();
+                if first.nodes.len() > 6 {
+                    path.push("…");
+                }
+                path.push(g.label(first.nodes[0]));
+                self.error(format!(
+                    "{name}: {} ({})",
+                    if c.len() == 1 {
+                        l.t("lo impide un ciclo", "blocked by one cycle").to_owned()
+                    } else {
+                        let (a, b) = (l.t("lo impiden", "blocked by"), l.t("ciclos", "cycles"));
+                        format!("{a} {} {b}", thousands(c.len()))
+                    },
+                    path.join(" → ")
+                ));
+                self.focus(s, first.nodes.clone(), first.edges.clone());
+            }
         }
     }
 
@@ -933,9 +1046,10 @@ impl App {
         }
     }
 
-    /// Lee un archivo. Con `combine`, sus datos se añaden al proyecto actual.
-    pub fn open_path(&mut self, p: &Path, combine: bool) {
+    /// Lee un archivo de datos o un proyecto.
+    pub fn open_path(&mut self, p: &Path, dest: Dest) {
         let l = self.lang();
+        let aside = dest != Dest::Project;
         let path = p.to_owned();
         let is_project = p
             .extension()
@@ -943,10 +1057,10 @@ impl App {
         self.spawn("open", move || {
             if is_project {
                 return Some(match Project::load(&path) {
-                    Ok(p) if combine => {
+                    Ok(p) if aside => {
                         let mut g = p.graph;
                         g.positions = p.positions.map(Arc::new).or(g.positions);
-                        Event::CombineReady(Box::new(g), p.project.name)
+                        Event::OtherReady(Box::new(g), p.project.name, dest)
                     }
                     Ok(p) => Event::ProjectReady(Box::new(p), path),
                     Err(e) => Event::Failed("open", e.text(l)),
@@ -958,16 +1072,16 @@ impl App {
                 query: None,
             };
             Some(match io::open(&path) {
-                Ok(Imported::Graph(g)) if combine => {
+                Ok(Imported::Graph(g)) if aside => {
                     let name = path.file_name().unwrap_or_default();
-                    Event::CombineReady(g, name.to_string_lossy().into_owned())
+                    Event::OtherReady(g, name.to_string_lossy().into_owned(), dest)
                 }
                 Ok(Imported::Graph(g)) => Event::GraphReady(g, source, Mapping::default()),
                 Ok(Imported::Tables { edges, nodes }) => Event::Tables(Box::new(
-                    ImportDraft::new(path, edges, nodes).combined(combine),
+                    ImportDraft::new(path, edges, nodes).into_dest(dest),
                 )),
                 Ok(Imported::Database { tables }) => Event::Tables(Box::new(
-                    ImportDraft::database(path, tables).combined(combine),
+                    ImportDraft::database(path, tables).into_dest(dest),
                 )),
                 Err(e) => Event::Failed("open", e.text(l)),
             })
@@ -1022,7 +1136,12 @@ impl App {
             let d = rfd::FileDialog::new();
             let project = l.t("Proyecto GraphAxis", "GraphAxis project");
             let path = match &what {
-                Pick::Import | Pick::Combine | Pick::NodeTable => d
+                Pick::Combine | Pick::Compare => {
+                    let all = [io::IMPORT_EXTENSIONS, &["graphaxis"]].concat();
+                    d.add_filter(l.t("Proyecto o datos", "Project or data"), &all)
+                        .pick_file()
+                }
+                Pick::Import | Pick::NodeTable => d
                     .add_filter(l.t("Datos de grafo", "Graph data"), io::IMPORT_EXTENSIONS)
                     .pick_file(),
                 Pick::Open => d.add_filter(project, &["graphaxis"]).pick_file(),
@@ -1044,8 +1163,9 @@ impl App {
     fn on_event(&mut self, s: &mut SharedGraphState, e: Event) {
         let l = self.lang();
         match e {
-            Event::Picked(Pick::Import | Pick::Open, p) => self.open_path(&p, false),
-            Event::Picked(Pick::Combine, p) => self.open_path(&p, true),
+            Event::Picked(Pick::Import | Pick::Open, p) => self.open_path(&p, Dest::Project),
+            Event::Picked(Pick::Combine, p) => self.open_path(&p, Dest::Combine),
+            Event::Picked(Pick::Compare, p) => self.open_path(&p, Dest::Compare),
             Event::Picked(Pick::NodeTable, p) => self.spawn("open", move || {
                 Some(match io::read_table(&p) {
                     Ok(t) => Event::NodeTable(p, t),
@@ -1067,7 +1187,12 @@ impl App {
                 self.load_graph(s, *g, source, mapping);
             }
             Event::ProjectReady(p, path) => self.load_project(s, *p, path),
-            Event::CombineReady(g, name) => {
+            Event::OtherReady(g, name, Dest::Compare) => {
+                if s.graph.is_some() {
+                    self.start_compare(s, *g, name);
+                }
+            }
+            Event::OtherReady(g, name, _) => {
                 if s.graph.is_some() {
                     self.dialog = Some(Dialog::Combine(Box::new(CombineDraft::new(*g, name))));
                 }
@@ -1163,7 +1288,7 @@ impl App {
         match c {
             Cmd::Import => self.pick(Pick::Import, ""),
             Cmd::Open => self.pick(Pick::Open, ""),
-            Cmd::OpenPath(p) => self.open_path(&p, false),
+            Cmd::OpenPath(p) => self.open_path(&p, Dest::Project),
             Cmd::Demo(d) => {
                 let source = Source::Demo {
                     demo: d.key().into(),
@@ -1216,8 +1341,11 @@ impl App {
             )),
             Cmd::Save => self.save(s),
             Cmd::Combine => self.pick(Pick::Combine, ""),
+            Cmd::Compare => self.pick(Pick::Compare, ""),
+            Cmd::CloseCompare => s.clear_compare(),
             Cmd::SaveAs => self.pick(Pick::SaveAs, &file_name(&s.name)),
             Cmd::Export => self.dialog = Some(Dialog::Export(Format::Png, 2)),
+            Cmd::ExportAs(f) => self.pick(Pick::Export(f), &file_name(&s.name)),
             Cmd::Fit => {
                 self.auto_fit = true;
                 self.fit(s);
@@ -1578,7 +1706,14 @@ impl App {
             s.style.size_by.clone(),
             (s.style.palette, self.settings.dark),
             s.style.node_scale.to_bits(),
+            (
+                s.compare
+                    .as_ref()
+                    .map_or(0, |c| Arc::as_ptr(&c.result) as usize),
+                self.lang(),
+            ),
         );
+        self.ghosts.sync(&g, s.compare.as_ref());
         if self.mapped.as_ref().is_none_or(|m| m.key != k) {
             let r = scene::radii(&g, s.style.size_by.as_deref(), s.style.node_scale);
             self.ranking = scene::ranking(&g, &r);
@@ -1589,12 +1724,17 @@ impl App {
                 }
             }
             self.mapped = Some(Mapped {
-                coloring: Coloring::new(
-                    &g,
-                    s.style.color_by.as_deref(),
-                    s.style.palette,
-                    self.settings.dark,
-                ),
+                coloring: match &s.compare {
+                    Some(c) => {
+                        Coloring::changes(c, g.node_count(), self.lang(), self.settings.dark)
+                    }
+                    None => Coloring::new(
+                        &g,
+                        s.style.color_by.as_deref(),
+                        s.style.palette,
+                        self.settings.dark,
+                    ),
+                },
                 key: k,
             });
         }
@@ -1657,14 +1797,14 @@ impl App {
             d.source(),
         );
         let name = d.name();
-        let combine = d.combine;
+        let dest = d.dest;
         self.spawn("open", move || {
             let r = match &edges {
                 Some(e) => io::build_graph(&name, e, nodes.as_deref(), &mapping),
                 None => load_source(&source, &mapping, &name),
             };
             Some(match r {
-                Ok(g) if combine => Event::CombineReady(Box::new(g), name),
+                Ok(g) if dest != Dest::Project => Event::OtherReady(Box::new(g), name, dest),
                 Ok(g) => Event::GraphReady(Box::new(g), source, mapping),
                 Err(e) => Event::Failed("open", e.text(l)),
             })

@@ -43,6 +43,7 @@ pub enum Icon {
     Power,
     Edit,
     Merge,
+    Compare,
     Swap,
     Refresh,
     History,
@@ -243,6 +244,10 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&[(3.6, 3.0), (3.6, 5.6), (8.0, 9.0), (12.4, 5.6), (12.4, 3.0)]);
             line(&[(8.0, 9.0), (8.0, 13.2)]);
             line(&[(5.8, 11.0), (8.0, 13.2), (10.2, 11.0)]);
+        }
+        Icon::Compare => {
+            ring(5.8, 8.0, 3.8);
+            ring(10.2, 8.0, 3.8);
         }
         Icon::Swap => {
             line(&[(2.8, 5.4), (13.0, 5.4)]);
