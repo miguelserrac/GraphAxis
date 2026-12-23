@@ -2,22 +2,28 @@
 
 use serde_json::Value;
 
+fn is_type(v: &Value, t: &str) -> bool {
+    match t {
+        "object" => v.is_object(),
+        "array" => v.is_array(),
+        "string" => v.is_string(),
+        "boolean" => v.is_boolean(),
+        "number" => v.is_number(),
+        "integer" => v.is_i64() || v.is_u64() || v.as_f64().is_some_and(|x| x.fract() == 0.0),
+        "null" => v.is_null(),
+        _ => true,
+    }
+}
+
 /// Comprueba tipo, enumeración, rango, longitud y propiedades de `v`.
 pub fn validate(schema: &Value, v: &Value, at: &str) -> Result<(), String> {
-    let here = if at.is_empty() { "argumentos" } else { at };
-    if let Some(t) = schema["type"].as_str() {
-        let ok = match t {
-            "object" => v.is_object(),
-            "array" => v.is_array(),
-            "string" => v.is_string(),
-            "boolean" => v.is_boolean(),
-            "number" => v.is_number(),
-            "integer" => v.is_i64() || v.is_u64() || v.as_f64().is_some_and(|x| x.fract() == 0.0),
-            _ => true,
-        };
-        if !ok {
-            return Err(format!("{here}: expected {t}"));
-        }
+    let here = if at.is_empty() { "arguments" } else { at };
+    let types: Vec<&str> = match &schema["type"] {
+        Value::Array(t) => t.iter().filter_map(Value::as_str).collect(),
+        t => t.as_str().into_iter().collect(),
+    };
+    if !types.is_empty() && !types.iter().any(|t| is_type(v, t)) {
+        return Err(format!("{here}: expected {}", types.join(" or ")));
     }
     if let Some(e) = schema["enum"].as_array() {
         if !e.contains(v) {
@@ -47,6 +53,10 @@ pub fn validate(schema: &Value, v: &Value, at: &str) -> Result<(), String> {
         }
     }
     if let Some(o) = v.as_object() {
+        let n = o.len() as u64;
+        if schema["maxProperties"].as_u64().is_some_and(|m| n > m) {
+            return Err(format!("{here}: too many properties ({n})"));
+        }
         let props = schema["properties"].as_object();
         for r in schema["required"].as_array().into_iter().flatten() {
             let k = r.as_str().unwrap_or_default();
@@ -64,6 +74,9 @@ pub fn validate(schema: &Value, v: &Value, at: &str) -> Result<(), String> {
                 Some(s) => validate(s, x, &path)?,
                 None if schema["additionalProperties"] == false => {
                     return Err(format!("unknown property: \"{path}\""));
+                }
+                None if schema["additionalProperties"].is_object() => {
+                    validate(&schema["additionalProperties"], x, &path)?;
                 }
                 None => {}
             }
@@ -83,11 +96,16 @@ mod tests {
             "type": "object", "additionalProperties": false, "required": ["a"],
             "properties": {
                 "a": { "type": "integer", "minimum": 1, "maximum": 5 },
-                "b": { "type": "array", "maxItems": 2, "items": { "type": "string", "enum": ["x"] } }
+                "b": { "type": "array", "maxItems": 2, "items": { "type": "string", "enum": ["x"] } },
+                "c": { "type": "object", "maxProperties": 2, "additionalProperties": { "type": ["number", "null"] } }
             }
         });
         assert!(validate(&s, &json!({ "a": 3, "b": ["x"] }), "").is_ok());
+        assert!(validate(&s, &json!({ "a": 1, "c": { "x": 1.5, "y": null } }), "").is_ok());
         for bad in [
+            json!({ "a": 1, "c": { "x": "1" } }),
+            json!({ "a": 1, "c": { "x": 1, "y": 1, "z": 1 } }),
+            json!({ "a": 1, "d": 0 }),
             json!({}),
             json!({ "a": 9 }),
             json!({ "a": 1.5 }),

@@ -407,7 +407,13 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.set_height(31.0);
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    tabs(ui, &mut self.table.tab, &items);
+                    let full = ui.available_width();
+                    egui::ScrollArea::horizontal()
+                        .max_width(full - 40.0)
+                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                        .show(ui, |ui| tabs(ui, &mut self.table.tab, &items));
+                    // Con poco sitio se prescinde primero de lo accesorio.
+                    let room = ui.available_width();
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if Btn::icon(Icon::Down)
                             .hint(l.t("Ocultar tabla", "Hide table"))
@@ -417,25 +423,36 @@ impl App {
                             self.settings.drawer_open = false;
                         }
                         if matches!(self.table.tab, Tab::Nodes | Tab::Edges) {
-                            ui.add(
-                                TextEdit::singleline(&mut self.table.query)
-                                    .hint_text(l.t("Buscar en la tabla", "Search table"))
-                                    .desired_width(180.0),
-                            );
-                            widgets::check(
-                                ui,
-                                &mut self.table.active_only,
-                                l.t("Solo activos", "Active only"),
-                            );
-                            ui.label(
-                                RichText::new(thousands(self.table.rows.len()))
-                                    .font(theme::mono(11.0))
-                                    .color(t.text2),
-                            );
-                            if s.graph.is_some() {
+                            let wide = room > 545.0;
+                            if room > 330.0 {
+                                ui.add(
+                                    TextEdit::singleline(&mut self.table.query)
+                                        .hint_text(if wide {
+                                            l.t("Buscar en la tabla", "Search table")
+                                        } else {
+                                            l.t("Buscar", "Search")
+                                        })
+                                        .desired_width(if wide { 180.0 } else { 96.0 }),
+                                );
+                            }
+                            if room > 445.0 {
+                                widgets::check(
+                                    ui,
+                                    &mut self.table.active_only,
+                                    l.t("Solo activos", "Active only"),
+                                );
+                            }
+                            if wide {
+                                ui.label(
+                                    RichText::new(thousands(self.table.rows.len()))
+                                        .font(theme::mono(11.0))
+                                        .color(t.text2),
+                                );
+                            }
+                            if s.graph.is_some() && room > 210.0 {
                                 self.row_buttons(ui, s);
                             }
-                        } else if self.table.tab == Tab::Changes {
+                        } else if self.table.tab == Tab::Changes && room > 330.0 {
                             self.change_buttons(ui);
                         } else if self.table.tab == Tab::Log
                             && !s.log.is_empty()

@@ -211,11 +211,15 @@ impl App {
         let t = Tokens::of(ui);
         let rows = match self.legend() {
             Legend::None => return,
+            // Aún no hay ningún valor que explicar.
+            Legend::Categories(c) if c.is_empty() => return,
             Legend::Categories(c) => c.len().min(8) + usize::from(c.len() > 8),
             Legend::Ramp(..) => 2,
         };
         let h = 30.0 + rows as f32 * 17.0;
-        let area = Rect::from_min_size(rect.left_bottom() + vec2(12.0, -h - 12.0), vec2(172.0, h));
+        // En un lienzo estrecho queda por encima de los controles de zoom.
+        let lift = if rect.width() < 620.0 { 54.0 } else { 12.0 };
+        let area = Rect::from_min_size(rect.left_bottom() + vec2(12.0, -h - lift), vec2(172.0, h));
         let p = ui.painter();
         p.rect(
             area,

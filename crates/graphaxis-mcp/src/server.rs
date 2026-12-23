@@ -26,6 +26,8 @@ pub struct Hub {
     pub state: Shared,
     pub commands: Sender<VisualCommand>,
     pub repaint: Arc<dyn Fn() + Send + Sync>,
+    /// Permite cambiar datos y escribir archivos; lo fija la configuración.
+    pub allow_write: bool,
 }
 
 impl Hub {
@@ -64,7 +66,10 @@ impl McpServer {
             .build()
             .map_err(|e| e.to_string())?;
         let web = Web {
-            hub,
+            hub: Hub {
+                allow_write: cfg.allow_write,
+                ..hub
+            },
             token: cfg.token.as_str().into(),
         };
         let app = Router::new()

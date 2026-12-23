@@ -266,9 +266,14 @@ pub fn katz(v: &GraphView<'_>, alpha: Option<f64>, task: &Task) -> AlgoResult<Ka
         let size: f64 = y.iter().sum();
         if size.is_nan() || size > 1e12 * v.n() as f64 {
             let max = 1.0 / bound;
+            let max = if max < 1e-3 {
+                format!("{max:.2e}")
+            } else {
+                format!("{max:.4}")
+            };
             return Err(crate::AlgoError::Invalid(graphaxis_core::Msg::new(
-                format!("Katz no converge con α = {alpha}: usa un valor menor que {max:.3e}"),
-                format!("Katz does not converge with α = {alpha}: use a value below {max:.3e}"),
+                format!("Katz no converge con α = {alpha}: usa un valor menor que {max}"),
+                format!("Katz does not converge with α = {alpha}: use a value below {max}"),
             )));
         }
         let delta: f64 = x.iter().zip(&y).map(|(a, b)| (a - b).abs()).sum();

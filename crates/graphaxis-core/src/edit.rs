@@ -719,6 +719,11 @@ impl Edit {
         Ok(u)
     }
 
+    /// Algún nodo nuevo pide una posición concreta.
+    pub fn places_nodes(&self) -> bool {
+        !self.placed.is_empty()
+    }
+
     /// Nodo con ese identificador, creándolo si hace falta.
     pub fn node(&mut self, id: &str) -> Result<u32> {
         match self.find(id) {

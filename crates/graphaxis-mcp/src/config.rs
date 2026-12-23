@@ -12,6 +12,8 @@ pub struct McpConfig {
     pub port: u16,
     /// Token Bearer; vacío equivale a no exigir autenticación.
     pub token: String,
+    /// Los clientes pueden modificar datos y escribir archivos.
+    pub allow_write: bool,
 }
 
 impl Default for McpConfig {
@@ -20,6 +22,7 @@ impl Default for McpConfig {
             enabled: true,
             port: DEFAULT_PORT,
             token: String::new(),
+            allow_write: false,
         }
     }
 }

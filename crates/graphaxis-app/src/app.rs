@@ -362,6 +362,7 @@ impl App {
         {
             let mut s = shared.write();
             s.lang = settings.lang;
+            s.embed_data = settings.embed_data;
             s.seed = settings.seed;
         }
         let repaint = ctx.clone();
@@ -369,6 +370,7 @@ impl App {
             state: shared.clone(),
             commands: vtx,
             repaint: Arc::new(move || repaint.request_repaint()),
+            allow_write: false,
         };
         let png = include_bytes!("../../../assets/icon.png");
         let icon = crate::load_png(png).unwrap_or_default();
@@ -531,7 +533,7 @@ impl App {
             text,
             at: Instant::now(),
             mcp,
-            undo: mcp,
+            undo: false,
             error,
         });
         if self.notices.len() > 3 {
@@ -1116,7 +1118,7 @@ impl App {
         if let Some(n) = path.file_stem() {
             s.name = n.to_string_lossy().into_owned();
         }
-        let Some(job) = s.save_job(self.settings.embed_data) else {
+        let Some(job) = s.save_job(s.embed_data) else {
             return;
         };
         let (l, version) = (self.lang(), s.version);
@@ -1306,6 +1308,8 @@ impl App {
                     self.notify(self.t("Nada que deshacer", "Nothing to undo"));
                 }
                 (0..n).for_each(|_| drop(s.undo()));
+                // Lo que ofrecían deshacer ya no es el último paso.
+                self.notices.retain(|n| !n.undo);
                 self.refresh(s);
             }
             Cmd::Redo(n) => {
@@ -1511,7 +1515,23 @@ impl App {
                     let k = s.layout;
                     self.apply_layout(s, k);
                 }
-                VisualCommand::Notice(t) => self.push_notice(t, true, false),
+                VisualCommand::Notice(t, undo) => {
+                    self.push_notice(t, true, false);
+                    if let Some(n) = self.notices.last_mut() {
+                        n.undo = undo;
+                    }
+                }
+                VisualCommand::Saved(p) => self.settings.remember(&p),
+                VisualCommand::ExportSvg(path, reply) => {
+                    self.refresh(s);
+                    let write = self.svg(s);
+                    self.spawn("export", move || {
+                        let done = std::fs::write(path, write()).map_err(|e| e.to_string());
+                        // Si el cliente ya no espera, no hay a quién contestar.
+                        let _ = reply.send(done);
+                        None
+                    });
+                }
             }
         }
         while let Ok(e) = self.events.try_recv() {

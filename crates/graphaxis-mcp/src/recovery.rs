@@ -41,7 +41,8 @@ impl Copy {
     }
 }
 
-fn remove(file: &Path) {
+/// Borra una copia con todo lo que la acompaña.
+pub fn remove(file: &Path) {
     // Si alguno ya no existe no queda nada que borrar.
     let _ = std::fs::remove_file(file);
     let _ = std::fs::remove_file(file.with_extension("json"));

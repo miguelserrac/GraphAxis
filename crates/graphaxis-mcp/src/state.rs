@@ -1,6 +1,7 @@
 //! Estado del grafo compartido entre la interfaz y el servidor MCP.
 
 use crate::{history::History, jobs::Job};
+use crossbeam_channel::Sender;
 use graphaxis_algo::{
     community::{CommunityInfo, Method},
     resilience::{Curve, Impact},
@@ -34,8 +35,12 @@ pub enum VisualCommand {
     FitAll,
     /// Aplica el layout activo del estado.
     ApplyLayout,
-    /// Aviso discreto sobre el lienzo.
-    Notice(String),
+    /// Aviso discreto sobre el lienzo y si lo que cuenta se puede deshacer.
+    Notice(String, bool),
+    /// El proyecto se ha guardado en este archivo.
+    Saved(PathBuf),
+    /// Exporta lo que se ve a un SVG y contesta al terminar.
+    ExportSvg(PathBuf, Sender<Result<(), String>>),
 }
 
 /// Entrada de la pestaña «Registro MCP».
@@ -135,6 +140,8 @@ pub struct SharedGraphState {
     pub dirty: bool,
     /// Encuadres guardados con nombre.
     pub bookmarks: Vec<CameraBookmark>,
+    /// Preferencia del usuario: guardar los datos dentro del proyecto.
+    pub embed_data: bool,
     /// Archivo del proyecto abierto, si ya se guardó alguna vez.
     pub path: Option<PathBuf>,
     /// Cambia solo al abrir o crear otro proyecto, no al editarlo.
@@ -188,6 +195,7 @@ impl Default for SharedGraphState {
             frames: None,
             log: Vec::new(),
             dirty: false,
+            embed_data: true,
             bookmarks: Vec::new(),
             path: None,
             load_revision: 0,

@@ -18,6 +18,7 @@ el proyecto usa [versionado semántico](https://semver.org/lang/es/).
 - Centralidad de autovector y de Katz, con aviso si no convergen.
 - Comparación con otro proyecto o archivo: diferencias resaltadas en el lienzo, en una tabla, en el informe y en CSV.
 - Exportación a SVG.
+- Once herramientas MCP para crear, editar, generar, comparar, deshacer y guardar. Los cambios necesitan el permiso «Permitir que los clientes MCP modifiquen datos», desactivado por defecto.
 - Color de acento configurable en Ajustes → Apariencia: seis muestras, color libre, vista previa y restablecer.
 - Paleta de datos Monocromo, usada por defecto en los proyectos nuevos. Los guardados conservan la suya.
 - La publicación se detiene si el tag no coincide con la versión de `Cargo.toml`.
@@ -29,6 +30,10 @@ el proyecto usa [versionado semántico](https://semver.org/lang/es/).
 - Interfaz monocromática en los temas claro y oscuro. El verde queda para el icono, el instalador y el README.
 - Los botones de caída pasan a ser de contorno; rojo y ámbar se reservan para alertas y hallazgos.
 - El panel izquierdo ya no se ensancha solo al abrir la pestaña Datos.
+
+### Corregido
+
+- `load_demo_graph` e `import_graph` ya no sustituyen en silencio un proyecto con cambios sin guardar. Con `discard_changes` guardan antes una copia de recuperación.
 
 ## [0.1.0] - 2026-12-22
 

@@ -21,6 +21,27 @@ struct Harness {
 }
 
 fn start(token: &str) -> Harness {
+    start_with(token, false)
+}
+
+/// Servidor con permiso para modificar datos.
+fn writable() -> Harness {
+    start_with("", true)
+}
+
+/// Carpeta de configuración propia de las pruebas.
+fn config_dir() -> &'static std::path::Path {
+    static DIR: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let d = tempfile::tempdir().unwrap();
+        std::env::set_var("GRAPHAXIS_CONFIG_DIR", d.path());
+        d
+    })
+    .path()
+}
+
+fn start_with(token: &str, allow_write: bool) -> Harness {
+    config_dir();
     let (tx, rx) = crossbeam_channel::unbounded();
     let repaints = Arc::new(AtomicUsize::new(0));
     let r = repaints.clone();
@@ -30,10 +51,12 @@ fn start(token: &str) -> Harness {
         repaint: Arc::new(move || {
             r.fetch_add(1, Ordering::Relaxed);
         }),
+        allow_write: false,
     };
     let cfg = McpConfig {
         port: 0,
         token: token.into(),
+        allow_write,
         ..Default::default()
     };
     Harness {
@@ -181,7 +204,7 @@ fn rejects_foreign_origins_and_bad_tokens() {
 }
 
 #[test]
-fn catalogue_exposes_nineteen_valid_schemas() {
+fn catalogue_exposes_valid_schemas() {
     let h = start("");
     let v = h.rpc("tools/list", json!({}));
     let tools = v["result"]["tools"].as_array().unwrap();
@@ -208,6 +231,17 @@ fn catalogue_exposes_nineteen_valid_schemas() {
             "isolate_subgraph",
             "style_and_filter",
             "reset_view",
+            "run_structure_analysis",
+            "compare_graphs",
+            "create_project",
+            "add_nodes",
+            "add_edges",
+            "update_elements",
+            "delete_elements",
+            "manage_columns",
+            "generate_graph",
+            "undo",
+            "save_project",
         ]
     );
     for t in tools {
@@ -295,6 +329,7 @@ fn every_tool_works_on_a_real_graph() {
         "closeness",
         "degree",
         "kcore",
+        "katz",
     ] {
         let c = h.call("run_centrality", json!({ "metric": m, "top_k": 4 }));
         let k = c
@@ -443,7 +478,7 @@ fn stdio_bridge_forwards_to_the_open_window() {
     let h = start("abc");
     let out = bridge(h.server.addr().port(), "abc", SESSION);
     assert_eq!(out.len(), 3, "la notificación no se contesta");
-    assert_eq!(out[1]["result"]["tools"].as_array().unwrap().len(), 19);
+    assert_eq!(out[1]["result"]["tools"].as_array().unwrap().len(), 30);
     assert_eq!(out[2]["result"]["isError"], false);
     // Actuó sobre el estado de esta «ventana», no sobre una nueva.
     assert!(h.hub.state.read().graph.is_some());
@@ -458,9 +493,512 @@ fn stdio_bridge_explains_when_no_window_is_open() {
     let out = bridge(port, "", SESSION);
     assert_eq!(out.len(), 3);
     assert_eq!(out[0]["result"]["serverInfo"]["name"], "graphaxis");
-    assert_eq!(out[1]["result"]["tools"].as_array().unwrap().len(), 19);
+    assert_eq!(out[1]["result"]["tools"].as_array().unwrap().len(), 30);
     assert!(out[2]["error"]["message"]
         .as_str()
         .unwrap()
         .contains("Open the GraphAxis window"));
+}
+
+const WRITERS: [(&str, &str); 9] = [
+    ("create_project", r#"{"name":"x"}"#),
+    ("add_nodes", r#"{"nodes":[{"id":"x"}]}"#),
+    ("add_edges", r#"{"edges":[{"source":"a","target":"b"}]}"#),
+    ("update_elements", r#"{"directed":false}"#),
+    ("delete_elements", r#"{"node_ids":["a"]}"#),
+    (
+        "manage_columns",
+        r#"{"operations":[{"action":"add","element":"nodes","name":"z","type":"text"}]}"#,
+    ),
+    ("generate_graph", r#"{"kind":"star","target":"current"}"#),
+    ("undo", "{}"),
+    ("save_project", r#"{"path":"/tmp/x.graphaxis"}"#),
+];
+
+#[test]
+fn writing_needs_permission() {
+    let h = start("");
+    h.call("load_demo_graph", json!({ "demo": "software_deps" }));
+    let before = h.hub.state.read().version;
+    for (tool, args) in WRITERS {
+        let e = h.fails(tool, serde_json::from_str(args).unwrap());
+        assert!(e.contains("MCP connection dialog"), "{tool}: {e}");
+    }
+    assert_eq!(h.hub.state.read().version, before);
+    // Las configuraciones anteriores a la 0.2.0 no conceden el permiso.
+    let old: McpConfig = serde_json::from_str(r#"{"enabled":true,"port":5}"#).unwrap();
+    assert!(!old.allow_write && !McpConfig::default().allow_write);
+    // El catálogo anuncia lo que puede cambiar.
+    let v = h.rpc("tools/list", json!({}));
+    for t in v["result"]["tools"].as_array().unwrap() {
+        if WRITERS.iter().any(|w| t["name"] == w.0) {
+            assert_eq!(t["annotations"]["readOnlyHint"], false);
+        }
+    }
+}
+
+#[test]
+fn builds_edits_and_undoes_a_project() {
+    let h = writable();
+    let s = h.call(
+        "create_project",
+        json!({ "name": "Prueba", "template": "money_flow" }),
+    );
+    assert_eq!((&s["name"], &s["nodes"]), (&json!("Prueba"), &json!(0)));
+    let r = h.call(
+        "add_nodes",
+        json!({ "create_columns": true, "nodes": [
+            { "id": "a", "label": "Ana", "category": "persona", "x": 10, "y": -5 },
+            { "id": "b", "label": "Berto", "attributes": { "nivel": 3, "activo": true } },
+            { "id": "c", "attributes": { "nivel": 2.5, "nota": null } }
+        ] }),
+    );
+    assert_eq!((&r["added_nodes"], &r["nodes"]), (&json!(3), &json!(3)));
+    assert_eq!(h.hub.state.read().positions()[0], [10.0, -5.0]);
+    let d = h.call("get_node_details", json!({ "node_id": "Berto" }));
+    assert_eq!(d["attributes"]["nivel"], 3);
+    assert_eq!(d["attributes"]["activo"], true);
+
+    let r = h.call(
+        "add_edges",
+        json!({ "create_missing_nodes": true, "edges": [
+            { "source": "a", "target": "Berto", "weight": 4.5, "timestamp": "2026-01-31" },
+            { "source": "a", "target": "b", "timestamp": "2026-02-28" },
+            { "source": "b", "target": "b" },
+            { "source": "b", "target": "nuevo" }
+        ] }),
+    );
+    assert_eq!(r["edge_id_range"], json!([0, 3]));
+    assert_eq!((&r["created_nodes"], &r["nodes"]), (&json!(1), &json!(4)));
+    assert!(h.hub.state.read().timeline.is_some());
+
+    // Un lote con un solo error no cambia nada.
+    let before = h.hub.state.read().version;
+    for (tool, args, why) in [
+        (
+            "add_nodes",
+            json!({ "nodes": [{ "id": "z" }, { "id": "a" }] }),
+            "nodes[1]",
+        ),
+        (
+            "add_nodes",
+            json!({ "nodes": [{ "id": "z", "x": 1 }] }),
+            "x and y",
+        ),
+        (
+            "add_nodes",
+            json!({ "nodes": [{ "id": "z", "attributes": { "edad": 1 } }] }),
+            "Unknown columns: edad",
+        ),
+        (
+            "add_edges",
+            json!({ "edges": [{ "source": "a", "target": "b" }, { "source": "a", "target": "zz" }] }),
+            "edges[1]: node not found",
+        ),
+        (
+            "update_elements",
+            json!({ "nodes": [{ "node_id": "a", "new_id": "q" }, { "node_id": "c", "new_id": "b" }] }),
+            "nodes[1]",
+        ),
+        (
+            "update_elements",
+            json!({ "edges": [{ "edge_id": 99, "weight": 1 }] }),
+            "edge not found: 99",
+        ),
+        ("update_elements", json!({}), "Provide"),
+        (
+            "delete_elements",
+            json!({ "node_ids": ["a", "zz"] }),
+            "node_ids[1]",
+        ),
+        (
+            "manage_columns",
+            json!({ "operations": [
+                { "action": "add", "element": "nodes", "name": "extra", "type": "int" },
+                { "action": "delete", "element": "nodes", "name": "nada" }
+            ] }),
+            "operations[1]",
+        ),
+    ] {
+        let e = h.fails(tool, args);
+        assert!(e.contains(why), "{tool}: {e}");
+    }
+    assert_eq!(h.hub.state.read().version, before);
+
+    h.call(
+        "update_elements",
+        json!({
+            "nodes": [{ "node_id": "a", "new_id": "ana", "attributes": { "nivel": 9 } }],
+            "edges": [{ "edge_id": 1, "source": "c", "target": "a", "weight": 7 }, { "edge_id": 3, "reverse": true }]
+        }),
+    );
+    {
+        let s = h.hub.state.read();
+        let g = s.graph.as_ref().unwrap();
+        let ends = |e: usize| {
+            (
+                g.id(g.topo.edge_sources[e]).to_owned(),
+                g.id(g.topo.edge_targets[e]).to_owned(),
+            )
+        };
+        assert_eq!(ends(1), ("c".into(), "ana".into()));
+        assert_eq!(ends(3), ("nuevo".into(), "b".into()));
+        assert_eq!(g.topo.edge_weights[1], 7.0);
+    }
+    let r = h.call(
+        "manage_columns",
+        json!({ "operations": [
+            { "action": "rename", "element": "nodes", "name": "nivel", "new_name": "grado" },
+            { "action": "change_type", "element": "nodes", "name": "grado", "type": "text" },
+            { "action": "set_role", "element": "nodes", "role": "category", "name": "grado" }
+        ] }),
+    );
+    assert_eq!(r["category"], "grado");
+    let r = h.call(
+        "update_elements",
+        json!({ "merge": { "into": "ana", "node_ids": ["c"] }, "directed": false }),
+    );
+    assert_eq!(r["nodes"], 3);
+    let r = h.call(
+        "delete_elements",
+        json!({ "node_ids": ["b", "b"], "edge_ids": [0] }),
+    );
+    assert_eq!((&r["deleted_nodes"], &r["nodes"]), (&json!(1), &json!(2)));
+    assert!(r["deleted_edges"].as_u64().unwrap() >= 3);
+
+    // Cada llamada es un paso y queda en el registro.
+    let u = h.call("undo", json!({ "steps": 2 }));
+    assert_eq!(u["undone"].as_array().unwrap().len(), 2);
+    assert!(u["undone"][0].as_str().unwrap().starts_with("MCP: delete"));
+    assert_eq!(h.call("get_graph_summary", json!({}))["nodes"], 4);
+    let u = h.call("undo", json!({ "steps": 50 }));
+    assert_eq!(u["steps_left"], 0);
+    assert_eq!(h.call("get_graph_summary", json!({}))["nodes"], 0);
+    h.fails("undo", json!({}));
+    let s = h.hub.state.read();
+    assert!(s.log.iter().any(|l| l.tool == "add_edges" && l.ok));
+    assert!(s.log.iter().any(|l| l.tool == "add_edges" && !l.ok));
+}
+
+#[test]
+fn unsaved_changes_are_not_replaced_silently() {
+    let h = writable();
+    h.call("create_project", json!({ "name": "Valioso" }));
+    h.call("add_nodes", json!({ "nodes": [{ "id": "importante" }] }));
+    let dir = tempfile::tempdir().unwrap();
+    let csv = dir.path().join("d.csv");
+    std::fs::write(&csv, "a,b\n1,2\n").unwrap();
+    let attempts = [
+        ("load_demo_graph", json!({ "demo": "fraud" })),
+        ("import_graph", json!({ "path": csv })),
+        ("create_project", json!({ "name": "Otro" })),
+        (
+            "generate_graph",
+            json!({ "kind": "star", "target": "new_project" }),
+        ),
+    ];
+    for (tool, args) in &attempts {
+        let e = h.fails(tool, args.clone());
+        assert!(e.contains("unsaved changes"), "{tool}: {e}");
+    }
+    assert_eq!(h.hub.state.read().name, "Valioso");
+    // Un archivo ilegible no descarta nada ni deja copias.
+    h.fails(
+        "import_graph",
+        json!({ "path": dir.path().join("no.csv"), "discard_changes": true }),
+    );
+    assert_eq!(h.hub.state.read().name, "Valioso");
+    for (tool, args) in &attempts {
+        let mut args = args.clone();
+        args["discard_changes"] = json!(true);
+        let s = h.call(tool, args);
+        let copy = std::path::PathBuf::from(s["recovery_copy"].as_str().unwrap());
+        assert!(copy.starts_with(config_dir()));
+        let p = graphaxis_core::project::Project::load(&copy).unwrap();
+        assert!(p.graph.resolve("importante").is_some(), "{tool}");
+        let listed = graphaxis_mcp::recovery::list();
+        assert!(listed.iter().any(|c| c.file == copy && c.info.discarded));
+        // Vuelve a dejar cambios pendientes para el siguiente intento.
+        h.call("add_nodes", json!({ "nodes": [{ "id": "importante" }] }));
+    }
+    // Sin cambios pendientes no hace falta pedir nada.
+    h.call(
+        "save_project",
+        json!({ "path": dir.path().join("p.graphaxis") }),
+    );
+    let s = h.call("load_demo_graph", json!({ "demo": "fraud" }));
+    assert!(s.get("recovery_copy").is_none());
+}
+
+#[test]
+fn saves_and_compares_projects() {
+    let h = writable();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("base.graphaxis");
+    h.fails("save_project", json!({ "path": path }));
+    h.call(
+        "generate_graph",
+        json!({ "kind": "path", "target": "new_project", "parameters": { "nodes": 4 }, "directed": true }),
+    );
+    assert!(h
+        .fails("save_project", json!({}))
+        .contains("Provide the absolute"));
+    assert!(h
+        .fails("save_project", json!({ "path": "base.graphaxis" }))
+        .contains("absolute"));
+    assert!(h
+        .fails("save_project", json!({ "path": dir.path().join("x.exe") }))
+        .contains(".graphaxis"));
+    assert!(h.call("save_project", json!({ "path": path }))["bytes"].as_u64() > Some(100));
+    assert!(!h.hub.state.read().dirty);
+    assert!(h
+        .commands()
+        .iter()
+        .any(|c| matches!(c, VisualCommand::Saved(p) if *p == path)));
+
+    assert!(h
+        .fails("compare_graphs", json!({}))
+        .contains("Provide path"));
+    assert_eq!(
+        h.call("compare_graphs", json!({ "path": path }))["identical"],
+        true
+    );
+    h.call(
+        "add_edges",
+        json!({ "create_missing_nodes": true, "edges": [{ "source": "n4", "target": "n5" }] }),
+    );
+    h.call(
+        "update_elements",
+        json!({ "edges": [{ "edge_id": 1, "weight": 8 }] }),
+    );
+    h.call("delete_elements", json!({ "node_ids": ["n1"] }));
+    // La comparación sigue al día sin repetirla.
+    let c = h.call("compare_graphs", json!({}));
+    assert_eq!(c["reference"], "base");
+    assert_eq!(
+        c["nodes"],
+        json!({ "added": 1, "removed": 1, "modified": 0, "unchanged": 3 })
+    );
+    assert_eq!(
+        c["edges"],
+        json!({ "added": 1, "removed": 1, "modified": 1, "unchanged": 1 })
+    );
+    let c = h.call(
+        "compare_graphs",
+        json!({ "change": "modified", "element": "edges" }),
+    );
+    assert_eq!(c["total"], 1);
+    assert_eq!(c["changes"][0]["fields"][0]["after"], 8);
+    let csv = dir.path().join("cambios.csv");
+    h.call(
+        "save_project",
+        json!({ "path": csv, "format": "comparison_csv" }),
+    );
+    let text = std::fs::read_to_string(&csv).unwrap();
+    assert!(text.contains("added,node,n5"), "{text}");
+    assert!(h
+        .fails(
+            "save_project",
+            json!({ "path": csv, "format": "comparison_csv" })
+        )
+        .contains("already exists"));
+    h.call("compare_graphs", json!({ "clear": true }));
+    assert!(h.hub.state.read().compare.is_none());
+
+    // Guardar donde ya estaba no pide permiso para sobrescribir.
+    h.call("save_project", json!({}));
+    let p = graphaxis_core::project::Project::load(&path).unwrap();
+    assert!(p.graph.resolve("n5").is_some() && p.graph.resolve("n1").is_none());
+}
+
+#[test]
+fn exports_svg_through_the_window() {
+    let h = writable();
+    h.call("load_demo_graph", json!({ "demo": "fraud" }));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lienzo.svg");
+    let rx = h.rx.clone();
+    let window = std::thread::spawn(move || loop {
+        if let VisualCommand::ExportSvg(p, reply) = rx.recv().unwrap() {
+            std::fs::write(p, "<svg/>").unwrap();
+            reply.send(Ok(())).unwrap();
+            return;
+        }
+    });
+    let r = h.call("save_project", json!({ "path": path, "format": "svg" }));
+    assert_eq!(r["bytes"], 6);
+    window.join().unwrap();
+}
+
+#[test]
+fn structure_and_iterative_centrality() {
+    let h = writable();
+    h.call(
+        "create_project",
+        json!({ "name": "obra", "directed": true }),
+    );
+    h.call(
+        "add_edges",
+        json!({ "create_missing_nodes": true, "edges": [
+            { "source": "a", "target": "b", "weight": 3 }, { "source": "a", "target": "c", "weight": 2 },
+            { "source": "b", "target": "d", "weight": 2 }, { "source": "c", "target": "d", "weight": 4 }
+        ] }),
+    );
+    let run = |args: Value| h.call("run_structure_analysis", args);
+    assert_eq!(
+        run(json!({ "analysis": "topological_order" }))["order"],
+        json!(["a", "b", "c", "d"])
+    );
+    let c = run(json!({ "analysis": "critical_path" }));
+    assert_eq!(
+        (&c["length"], &c["nodes"]),
+        (&json!(6), &json!(["a", "c", "d"]))
+    );
+    assert_eq!(h.hub.state.read().focus.nodes.len(), 3);
+    let f = run(json!({ "analysis": "spanning_forest" }));
+    assert_eq!((&f["total_weight"], &f["trees"]), (&json!(7), &json!(1)));
+    let f = run(json!({ "analysis": "spanning_forest", "objective": "maximum" }));
+    assert_eq!(f["total_weight"], 9);
+
+    let k = h.call("run_centrality", json!({ "metric": "katz" }));
+    assert_eq!(k["converged"], true);
+    assert!(k["alpha"].as_f64().unwrap() > 0.0);
+    // Sin ciclos, el autovector dominante no existe y hay que avisar.
+    let v = h.call("run_centrality", json!({ "metric": "eigenvector" }));
+    assert_eq!(v["warning"].is_string(), v["converged"] == json!(false));
+
+    h.call(
+        "add_edges",
+        json!({ "edges": [{ "source": "d", "target": "a" }] }),
+    );
+    // Con ciclos, una atenuación demasiado alta diverge.
+    let e = h.fails("run_centrality", json!({ "metric": "katz", "alpha": 1.0 }));
+    assert!(e.contains("below 0.41"), "{e}");
+    for a in ["topological_order", "critical_path"] {
+        let b = run(json!({ "analysis": a }));
+        assert_eq!(
+            (&b["acyclic"], &b["blocking_cycles"]),
+            (&json!(false), &json!(1))
+        );
+        assert!(b["cycles"][0]["nodes"].as_array().unwrap().len() >= 3);
+    }
+}
+
+#[test]
+fn generators_validate_their_parameters() {
+    let h = writable();
+    assert!(h
+        .fails(
+            "generate_graph",
+            json!({ "kind": "star", "target": "current" })
+        )
+        .contains("No graph is open"));
+    for k in graphaxis_core::generate::Kind::ALL {
+        let s = h.call(
+            "generate_graph",
+            json!({ "kind": k.key(), "target": "new_project" }),
+        );
+        assert!(s["nodes"].as_u64().unwrap() > 0, "{k:?}");
+        let n = s["nodes"].as_u64().unwrap();
+        let r = h.call(
+            "generate_graph",
+            json!({ "kind": k.key(), "target": "current", "seed": 9 }),
+        );
+        assert_eq!(r["nodes"], 2 * n, "{k:?}");
+        h.call("undo", json!({}));
+        assert_eq!(h.call("get_graph_summary", json!({}))["nodes"], n);
+        h.hub.state.write().dirty = false;
+    }
+    let bad = |args: Value| h.fails("generate_graph", args);
+    assert!(
+        bad(json!({ "kind": "star", "target": "current", "parameters": { "rows": 3 } }))
+            .contains("not a parameter of star")
+    );
+    assert!(bad(
+        json!({ "kind": "complete", "target": "new_project", "parameters": { "nodes": 1e6 } })
+    )
+    .contains("must be between"));
+    assert!(
+        bad(json!({ "kind": "star", "target": "current", "directed": true }))
+            .contains("only applies")
+    );
+}
+
+/// Con 0 o 1 nodos toda herramienta responde o explica por qué no puede.
+#[test]
+fn every_tool_survives_tiny_graphs() {
+    for size in 0..2 {
+        for directed in [true, false] {
+            let h = writable();
+            h.call(
+                "create_project",
+                json!({ "name": "mini", "directed": directed }),
+            );
+            if size == 1 {
+                h.call("add_nodes", json!({ "nodes": [{ "id": "a" }] }));
+            }
+            let id = json!("a");
+            let mut calls = vec![
+                ("get_graph_summary", json!({})),
+                ("search_nodes", json!({ "text": "a" })),
+                ("get_node_details", json!({ "node_id": id })),
+                ("get_ego_network", json!({ "node_id": id })),
+                ("detect_communities", json!({})),
+                ("detect_communities", json!({ "method": "louvain" })),
+                (
+                    "find_shortest_path",
+                    json!({ "source": id, "target": id, "k": 3 }),
+                ),
+                ("compute_max_flow", json!({ "source": id, "sink": id })),
+                ("find_critical_points", json!({ "highlight": true })),
+                ("detect_cycles", json!({ "highlight": true })),
+                ("detect_anomalies", json!({})),
+                ("simulate_node_removal", json!({ "node_ids": [id] })),
+                ("simulate_node_removal", json!({})),
+                ("run_resilience_curve", json!({})),
+                ("focus_subgraph", json!({ "node_ids": [id] })),
+                ("isolate_subgraph", json!({ "ego_of": id })),
+                ("isolate_subgraph", json!({})),
+                (
+                    "style_and_filter",
+                    json!({ "color_by": "degree", "size_by": "degree", "degree_range": [0, 5] }),
+                ),
+                ("reset_view", json!({ "clear_filters": true })),
+                (
+                    "generate_graph",
+                    json!({ "kind": "path", "target": "current", "parameters": { "nodes": 1 } }),
+                ),
+                ("undo", json!({})),
+            ];
+            for m in [
+                "pagerank",
+                "hits",
+                "betweenness",
+                "harmonic",
+                "degree",
+                "kcore",
+                "eigenvector",
+                "katz",
+            ] {
+                calls.push(("run_centrality", json!({ "metric": m, "apply_size": true })));
+            }
+            for a in ["topological_order", "critical_path", "spanning_forest"] {
+                calls.push(("run_structure_analysis", json!({ "analysis": a })));
+            }
+            for l in graphaxis_core::view::LayoutKind::ALL {
+                calls.push(("style_and_filter", json!({ "layout": l.key() })));
+            }
+            for (tool, args) in calls {
+                let v = h.rpc("tools/call", json!({ "name": tool, "arguments": args }));
+                let text = v["result"]["content"][0]["text"].as_str();
+                let text = text.unwrap_or_else(|| panic!("{tool}({size}): {v}"));
+                assert!(!text.is_empty(), "{tool}");
+                assert!(!text.contains("NaN"), "{tool}: {text}");
+                if v["result"]["isError"] == json!(true) {
+                    println!("{size} {directed} {tool}: {text}");
+                }
+            }
+            assert_eq!(h.call("get_graph_summary", json!({}))["nodes"], size);
+        }
+    }
 }

@@ -47,6 +47,7 @@ impl Dialog {
             enabled: c.enabled,
             port: c.port,
             token: c.token.clone(),
+            allow_write: c.allow_write,
             copied: None,
         })
     }
@@ -56,6 +57,7 @@ pub struct McpDraft {
     enabled: bool,
     port: u16,
     token: String,
+    allow_write: bool,
     /// Fragmento copiado por última vez.
     copied: Option<u8>,
 }
@@ -463,6 +465,18 @@ impl App {
                 &mut m.enabled,
                 l.t("Servidor activado", "Server enabled"),
             );
+            widgets::check(
+                ui,
+                &mut m.allow_write,
+                l.t(
+                    "Permitir que los clientes MCP modifiquen datos",
+                    "Let MCP clients modify data",
+                ),
+            )
+            .on_hover_text(l.t(
+                "Pueden editar el grafo y guardar archivos. Cada cambio queda en el Registro MCP y se deshace con Ctrl+Z.",
+                "They can edit the graph and save files. Every change is listed in the MCP log and undone with Ctrl+Z.",
+            ));
             field(ui, l.t("Puerto", "Port"), |ui| {
                 ui.add(DragValue::new(&mut m.port).range(1024..=65535))
             });
@@ -482,6 +496,7 @@ impl App {
             enabled: m.enabled,
             port: m.port,
             token: m.token.trim().to_owned(),
+            allow_write: m.allow_write,
         };
         let changed = next != self.mcp;
         section(
@@ -609,6 +624,7 @@ impl App {
                 "Store data inside the project",
             ),
         );
+        s.embed_data = self.settings.embed_data;
         ui.label(
             RichText::new(l.t(
                 "Si se desactiva, el proyecto guarda la ruta del archivo original y lo vuelve a leer al abrirse; las métricas calculadas no se conservan.",

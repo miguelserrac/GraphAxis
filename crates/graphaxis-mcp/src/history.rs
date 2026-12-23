@@ -110,12 +110,19 @@ impl Step {
 pub struct History {
     undo: VecDeque<Step>,
     redo: Vec<Step>,
+    /// Pasos anotados desde el arranque.
+    recorded: u64,
 }
 
 impl History {
     pub fn clear(&mut self) {
         self.undo.clear();
         self.redo.clear();
+    }
+
+    /// Crece con cada paso nuevo; sirve para saber si una acción es reversible.
+    pub fn recorded(&self) -> u64 {
+        self.recorded
     }
 
     pub fn can_undo(&self) -> bool {
@@ -137,6 +144,7 @@ impl History {
 
     fn push(&mut self, s: Step) {
         self.redo.clear();
+        self.recorded += 1;
         self.undo.push_back(s);
         self.trim();
     }

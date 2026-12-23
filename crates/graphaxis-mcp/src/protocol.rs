@@ -37,7 +37,7 @@ fn initialize(params: &Value) -> Value {
         "protocolVersion": version,
         "capabilities": { "tools": { "listChanged": false } },
         "serverInfo": { "name": "graphaxis", "title": "GraphAxis", "version": env!("CARGO_PKG_VERSION") },
-        "instructions": "GraphAxis is a desktop graph analyser. Call get_graph_summary first. Tools act on the graph open in the window and visual tools update it live. Results are always bounded: use search_nodes to page through data.",
+        "instructions": "GraphAxis is a desktop graph analyser. Call get_graph_summary first. Tools act on the graph open in the window and visual tools update it live. Results are always bounded: use search_nodes to page through data. Tools that change data or write files need the user's permission in the MCP connection dialog; every change is one step of the undo history.",
     })
 }
 
@@ -47,7 +47,7 @@ fn list_tools() -> Value {
         .map(|t| {
             json!({
                 "name": t.name, "description": t.description, "inputSchema": t.schema,
-                "annotations": { "readOnlyHint": t.read_only, "destructiveHint": false, "openWorldHint": false },
+                "annotations": { "readOnlyHint": t.read_only, "destructiveHint": t.destructive, "openWorldHint": false },
             })
         })
         .collect();
@@ -119,6 +119,8 @@ pub fn handle(hub: &Hub, msg: &Value) -> Option<Value> {
     let empty = Map::new();
     let args = args.as_object().unwrap_or(&empty);
     let start = Instant::now();
+    let steps = || hub.state.read().history.recorded();
+    let before = steps();
     let result = tools::call(hub, name, args);
     let millis = start.elapsed().as_millis() as u64;
     let (summary, ok, visual) = match &result {
@@ -135,7 +137,10 @@ pub fn handle(hub: &Hub, msg: &Value) -> Option<Value> {
     });
     if visual {
         let sep = if summary.is_empty() { "" } else { " · " };
-        hub.send(VisualCommand::Notice(format!("{name}{sep}{summary}")));
+        hub.send(VisualCommand::Notice(
+            format!("{name}{sep}{summary}"),
+            steps() != before,
+        ));
     } else {
         (hub.repaint)();
     }

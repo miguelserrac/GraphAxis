@@ -20,11 +20,14 @@ use graphaxis_core::{
     io::{self, Imported, Mapping},
     project::Source,
     view::{metric, AttrFilter, FilterState, Finding, FindingKind, LayoutKind, Palette},
-    ColumnData, Graph, ParallelPolicy,
+    ColumnData, ColumnType, Graph, ParallelPolicy,
 };
 use graphaxis_layout::TimeMode;
 use serde_json::{json, Map, Value};
 use std::{path::PathBuf, sync::Arc};
+
+mod study;
+mod write;
 
 type ToolResult = Result<Value, String>;
 
@@ -35,9 +38,15 @@ pub struct ToolDef {
     pub schema: Value,
     /// Solo consulta: no cambia datos ni pantalla.
     pub read_only: bool,
+    /// Cambia datos o escribe archivos: necesita permiso del usuario.
+    pub writes: bool,
+    /// Puede sustituir o borrar algo existente.
+    pub destructive: bool,
 }
 
 const MAX_ROWS: usize = 100;
+/// Elementos que admite como máximo un lote de cambios.
+const MAX_BATCH: usize = 5000;
 
 fn object(required: &[&str], props: Value) -> Value {
     json!({ "type": "object", "properties": props, "required": required, "additionalProperties": false })
@@ -64,19 +73,50 @@ fn choice(desc: &str, values: &[&str], default: &str) -> Value {
 }
 
 fn ids(desc: &str) -> Value {
-    json!({ "type": "array", "items": { "type": "string" }, "maxItems": 5000, "description": desc })
+    json!({ "type": "array", "items": { "type": "string" }, "maxItems": MAX_BATCH, "description": desc })
 }
 
 fn edge_ids(desc: &str) -> Value {
-    json!({ "type": "array", "items": { "type": "integer", "minimum": 0 }, "maxItems": 5000, "description": desc })
+    json!({ "type": "array", "items": { "type": "integer", "minimum": 0 }, "maxItems": MAX_BATCH, "description": desc })
 }
 
 fn pair(desc: &str) -> Value {
     json!({ "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2, "description": desc })
 }
 
-/// Las 19 herramientas del servidor.
+fn column_types() -> Vec<&'static str> {
+    ColumnType::ALL.iter().map(|t| t.key()).collect()
+}
+
+/// Añade a `props` las opciones comunes para leer un archivo de datos.
+fn with_file_roles(mut props: Value) -> Value {
+    let roles = json!({
+        "nodes_path": text("Optional absolute path of a node table."),
+        "query": text("SQLite only: table name or read-only SELECT."),
+        "source": text("Source column."),
+        "target": text("Target column."),
+        "weight": text("Weight column."),
+        "timestamp": text("Edge timestamp column."),
+        "node_id": text("Node table: identifier column."),
+        "label": text("Node table: label column."),
+        "category": text("Node table: category column."),
+        "parallel_edges": choice("How to handle parallel edges.", &["keep", "sum", "mean", "max"], "keep")
+    });
+    if let (Some(p), Value::Object(r)) = (props.as_object_mut(), roles) {
+        p.extend(r);
+    }
+    props
+}
+
+/// Todas las herramientas del servidor.
 pub fn catalog() -> Vec<ToolDef> {
+    let mut all = analysis_catalog();
+    all.extend(study::catalog());
+    all.extend(write::catalog());
+    all
+}
+
+fn analysis_catalog() -> Vec<ToolDef> {
     let demos: Vec<&str> = Demo::ALL.iter().map(|d| d.key()).collect();
     let layouts: Vec<&str> = LayoutKind::ALL.iter().map(|d| d.key()).collect();
     let palettes: Vec<&str> = Palette::ALL.iter().map(|d| d.key()).collect();
@@ -92,6 +132,9 @@ pub fn catalog() -> Vec<ToolDef> {
         description,
         schema,
         read_only,
+        writes: false,
+        // Solo estas dos sustituyen el proyecto abierto.
+        destructive: matches!(name, "load_demo_graph" | "import_graph"),
     };
     vec![
         def(
@@ -105,27 +148,19 @@ pub fn catalog() -> Vec<ToolDef> {
             "Replace the open graph with a built-in deterministic dataset.",
             false,
             object(&["demo"], json!({
-                "demo": { "type": "string", "enum": demos, "description": "Dataset to load." }
+                "demo": { "type": "string", "enum": demos, "description": "Dataset to load." },
+                "discard_changes": write::discard_flag()
             })),
         ),
         def(
             "import_graph",
             "Import a local CSV, TSV, Parquet, JSON, NDJSON, SQLite, GraphML or GEXF file, replacing the open graph. Unspecified column roles are guessed from column names.",
             false,
-            object(&["path"], json!({
+            object(&["path"], with_file_roles(json!({
                 "path": text("Absolute path of the edge table or graph file."),
-                "nodes_path": text("Optional absolute path of a node table."),
-                "query": text("SQLite only: table name or read-only SELECT."),
-                "source": text("Source column."),
-                "target": text("Target column."),
-                "weight": text("Weight column."),
-                "timestamp": text("Edge timestamp column."),
-                "node_id": text("Node table: identifier column."),
-                "label": text("Node table: label column."),
-                "category": text("Node table: category column."),
                 "directed": flag("Treat edges as directed.", true),
-                "parallel_edges": choice("How to handle parallel edges.", &["keep", "sum", "mean", "max"], "keep")
-            })),
+                "discard_changes": write::discard_flag()
+            }))),
         ),
         def(
             "search_nodes",
@@ -166,13 +201,14 @@ pub fn catalog() -> Vec<ToolDef> {
         ),
         def(
             "run_centrality",
-            "Compute a centrality metric, store it as a node column and return the top nodes and its distribution. Betweenness and harmonic are exact up to 5000 nodes and sampled above.",
+            "Compute a centrality metric, store it as a node column and return the top nodes and its distribution. Betweenness and harmonic are exact up to 5000 nodes and sampled above. Eigenvector and Katz report whether they converged.",
             false,
             object(&["metric"], json!({
-                "metric": { "type": "string", "enum": ["pagerank", "hits", "betweenness", "harmonic", "closeness", "degree", "kcore"], "description": "Metric to compute; closeness is an alias of harmonic." },
+                "metric": { "type": "string", "enum": ["pagerank", "hits", "betweenness", "harmonic", "closeness", "degree", "kcore", "eigenvector", "katz"], "description": "Metric to compute; closeness is an alias of harmonic." },
                 "top_k": int("Nodes to return.", 1, MAX_ROWS as i64, 10),
                 "damping": num("PageRank damping factor.", 0.0, 0.999, 0.85),
                 "pivots": int("Sampling pivots for large graphs.", 1, 100_000, DEFAULT_PIVOTS as i64),
+                "alpha": { "type": "number", "minimum": 1e-9, "maximum": 1.0, "description": "Katz attenuation. By default, a value that converges is chosen." },
                 "apply_size": flag("Map node size to the metric.", false)
             })),
         ),
@@ -364,7 +400,8 @@ pub struct Outcome {
     pub visual: bool,
 }
 
-const NO_GRAPH: &str = "No graph is open. Use load_demo_graph or import_graph first.";
+const NO_GRAPH: &str =
+    "No graph is open. Use create_project, load_demo_graph or import_graph first.";
 
 /// Texto del registro y del aviso en el idioma de la interfaz.
 fn t<'a>(hub: &Hub, es: &'a str, en: &'a str) -> &'a str {
@@ -498,6 +535,16 @@ pub fn call(hub: &Hub, name: &str, args: &Map<String, Value>) -> Result<Outcome,
     let a = Args(args);
     let mut visual = true;
     let mut note = String::new();
+    if !hub.allow_write && catalog().iter().any(|t| t.name == name && t.writes) {
+        return Err(write::DENIED.into());
+    }
+    if let Some(value) = write::call(hub, name, &a, &mut note) {
+        return Ok(Outcome {
+            value: value?,
+            summary: note,
+            visual,
+        });
+    }
     let value = match name {
         "get_graph_summary" => {
             visual = false;
@@ -508,12 +555,13 @@ pub fn call(hub: &Hub, name: &str, args: &Map<String, Value>) -> Result<Outcome,
                 .str("demo")
                 .and_then(Demo::from_key)
                 .ok_or("Unknown demo")?;
+            write::check_unsaved(hub, &a)?;
             let g = demo.build();
             note = g.name.clone();
             let source = Source::Demo {
                 demo: demo.key().into(),
             };
-            replace(hub, g, source, Mapping::default())
+            write::replace(hub, &a, |s| s.load(g, source, Mapping::default()))
         }
         "import_graph" => import(hub, &a, &mut note),
         "search_nodes" => {
@@ -571,6 +619,8 @@ pub fn call(hub: &Hub, name: &str, args: &Map<String, Value>) -> Result<Outcome,
             focus(hub, n, e);
             Ok(v)
         }
+        "run_structure_analysis" => study::structure(hub, &a, &mut note),
+        "compare_graphs" => study::compare(hub, &a, &mut note),
         "isolate_subgraph" => isolate(hub, &a, &mut note),
         "style_and_filter" => style(hub, &a, &mut note),
         "reset_view" => {
@@ -648,24 +698,29 @@ fn summary(s: &SharedGraphState) -> ToolResult {
     }))
 }
 
-fn replace(hub: &Hub, g: Graph, source: Source, mapping: Mapping) -> ToolResult {
-    let v = {
-        let mut s = hub.state.write();
-        s.load(g, source, mapping);
-        summary(&s)?
-    };
-    hub.send(VisualCommand::GraphReplaced);
+fn import(hub: &Hub, a: &Args<'_>, note: &mut String) -> ToolResult {
+    write::check_unsaved(hub, a)?;
+    let (g, source, mapping) = read_file(a, true)?;
+    note.clone_from(&g.name);
+    let roles = mapping
+        .as_ref()
+        .map(|m| serde_json::to_value(m).unwrap_or_default());
+    let mut v = write::replace(hub, a, |s| s.load(g, source, mapping.unwrap_or_default()))?;
+    if let Some(m) = roles {
+        v["mapping"] = m;
+    }
     Ok(v)
 }
 
-fn import(hub: &Hub, a: &Args<'_>, note: &mut String) -> ToolResult {
+/// Lee un archivo de datos con las columnas que indiquen los argumentos. Los
+/// formatos de grafo no necesitan asignar columnas.
+fn read_file(a: &Args<'_>, directed: bool) -> Result<(Graph, Source, Option<Mapping>), String> {
     let path = PathBuf::from(a.str("path").ok_or("Missing path")?);
     let nodes_path = a.str("nodes_path").map(PathBuf::from);
     let name = path
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
-    note.clone_from(&name);
     let e = |e: graphaxis_core::Error| e.to_string();
     let source = Source::File {
         edges: path.clone(),
@@ -673,7 +728,7 @@ fn import(hub: &Hub, a: &Args<'_>, note: &mut String) -> ToolResult {
         query: a.str("query").map(str::to_owned),
     };
     let (edges, inner) = match io::open(&path).map_err(e)? {
-        Imported::Graph(g) => return replace(hub, *g, source, Mapping::default()),
+        Imported::Graph(g) => return Ok((*g, source, None)),
         Imported::Tables { edges, nodes } => (edges, nodes),
         Imported::Database { tables } => {
             let q = match a.str("query") {
@@ -710,7 +765,7 @@ fn import(hub: &Hub, a: &Args<'_>, note: &mut String) -> ToolResult {
     if let Some(v) = a.str("target") {
         m.target = v.into();
     }
-    m.directed = a.bool("directed", true);
+    m.directed = a.bool("directed", directed);
     m.parallel = match a.str("parallel_edges") {
         Some("sum") => ParallelPolicy::Sum,
         Some("mean") => ParallelPolicy::Mean,
@@ -718,10 +773,7 @@ fn import(hub: &Hub, a: &Args<'_>, note: &mut String) -> ToolResult {
         _ => ParallelPolicy::Keep,
     };
     let g = io::build_graph(&name, &edges, nodes.as_ref(), &m).map_err(e)?;
-    let mapping = serde_json::to_value(&m).unwrap_or_default();
-    let mut v = replace(hub, g, source, m)?;
-    v["mapping"] = mapping;
-    Ok(v)
+    Ok((g, source, Some(m)))
 }
 
 fn column<'a>(g: &'a Graph, name: &str) -> Result<&'a ColumnData, String> {
@@ -912,6 +964,13 @@ fn centrality(hub: &Hub, a: &Args<'_>, note: &mut String) -> ToolResult {
         "betweenness" => (Job::Betweenness { pivots }, &[metric::BETWEENNESS]),
         "harmonic" | "closeness" => (Job::Harmonic { pivots }, &[metric::HARMONIC]),
         "kcore" => (Job::KCore, &[metric::KCORE]),
+        "eigenvector" => (Job::Eigenvector, &[metric::EIGENVECTOR]),
+        "katz" => (
+            Job::Katz {
+                alpha: a.num("alpha"),
+            },
+            &[metric::KATZ],
+        ),
         _ => (Job::Degree, &[metric::DEGREE]),
     };
     let out = run(hub, job)?;
@@ -928,6 +987,15 @@ fn centrality(hub: &Hub, a: &Args<'_>, note: &mut String) -> ToolResult {
     if let Some((_, n)) = out.notes.first() {
         o["exact"] = json!(n.exact);
         o["pivots"] = json!(n.pivots);
+        if matches!(name, "eigenvector" | "katz") {
+            o["converged"] = json!(n.converged);
+        }
+        if !n.converged {
+            o["warning"] = json!("The method did not converge; the values are approximate.");
+        }
+    }
+    if let Some(x) = out.alpha {
+        o["alpha"] = json!(x);
     }
     for c in columns {
         let dist = g.nodes.data(c).map(|d| distribution(d));
