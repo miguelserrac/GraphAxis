@@ -328,6 +328,8 @@ pub struct App {
     pub memory: (Instant, usize),
     pub gpu: egui_wgpu::RenderState,
     pub backend: String,
+    /// Ya se ha comprobado que la ventana inicial cabe en la pantalla.
+    placed: bool,
     /// Último título enviado a la ventana; enviarlo obliga a repintar.
     window_title: String,
     pub icon: egui::TextureHandle,
@@ -455,6 +457,7 @@ impl App {
             gpu,
             backend: backend.into(),
             window_title: String::new(),
+            placed: false,
             icon,
             quitting: false,
             ctx,
@@ -836,6 +839,21 @@ impl App {
         if let Some(b) = camera::bounds(p) {
             self.frame_bounds(s, b, 1.0, max);
         }
+    }
+
+    /// Maximiza la ventana si no cabe entera con su marco y la barra de tareas.
+    /// Devuelve `false` mientras el sistema no informe del tamaño de la pantalla.
+    fn place_window(&self) -> bool {
+        let (screen, inner) = self
+            .ctx
+            .input(|i| (i.viewport().monitor_size, i.viewport().inner_rect));
+        let (Some(screen), Some(inner)) = (screen, inner) else {
+            return false;
+        };
+        if inner.width() > screen.x || inner.height() + 80.0 > screen.y {
+            self.ctx.send_viewport_cmd(ViewportCommand::Maximized(true));
+        }
+        true
     }
 
     /// Encuadra un rectángulo dejando libre la franja de los controles flotantes.
@@ -1587,6 +1605,9 @@ impl App {
                 self.error(t);
             }
             self.saved_settings = self.settings.clone();
+        }
+        if !self.placed {
+            self.placed = self.place_window();
         }
         let title = self.title(s);
         if self.window_title != title {

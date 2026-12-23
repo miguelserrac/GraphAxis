@@ -48,7 +48,7 @@ try {
   }
   Invoke-Tool create_project @{ name = 'Prueba'; template = 'dependencies'; discard_changes = $true } | Out-Null
   Invoke-Tool add_edges @{ create_missing_nodes = $true; edges = @(@{ source = 'ui'; target = 'api' }, @{ source = 'api'; target = 'datos'; weight = 3 }) } | Out-Null
-  Start-Sleep 3
+  Start-Sleep 10
   Save-Screen 'edicion'
   $project = Join-Path $Out 'prueba.graphaxis'
   Invoke-Tool save_project @{ path = $project; overwrite = $true } | Out-Null

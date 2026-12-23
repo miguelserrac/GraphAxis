@@ -152,6 +152,24 @@ impiden.
 Un hallazgo señala un patrón que conviene revisar. No demuestra por sí solo una
 irregularidad.
 
+### Rendimiento
+
+Memoria residente de la versión 0.2.0 en Windows, sin tarjeta gráfica (equipo de
+integración continua, dibujo por software):
+
+| Grafo | Memoria |
+| --- | --- |
+| Sin datos | 74 MB |
+| 800 nodos, 3190 aristas | 85 MB |
+| 10 000 nodos, 39 990 aristas | 103 MB |
+| 50 000 nodos, 199 990 aristas | 141 MB |
+
+Los datos de GraphAxis ocupan unos 32 MB en el último caso; el resto es el
+sistema gráfico y varía con el controlador y la resolución. Las capturas de esta
+página se hicieron con dibujo por software a doble resolución, que consume más.
+Editar ese mismo grafo costó entre 5 y 25 ms por operación (Linux, 4 núcleos). Sin
+cambios en pantalla, la ventana no se redibuja.
+
 ### Apariencia
 
 Temas oscuro y claro, en español e inglés. La interfaz es monocromática y el color

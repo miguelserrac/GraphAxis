@@ -30,6 +30,7 @@ el proyecto usa [versionado semántico](https://semver.org/lang/es/).
 - Interfaz monocromática en los temas claro y oscuro. El verde queda para el icono, el instalador y el README.
 - Los botones de caída pasan a ser de contorno; rojo y ámbar se reservan para alertas y hallazgos.
 - Al arrancar se prueba primero la API gráfica nativa, sin cargar en memoria los controladores de las demás.
+- La ventana se abre maximizada si no cabe en la pantalla.
 - El encuadre deja libre la barra de edición.
 - El panel izquierdo ya no se ensancha solo al abrir la pestaña Datos.
 
