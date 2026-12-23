@@ -1812,6 +1812,7 @@ dependencies = [
  "parking_lot",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "ureq",
  "winresource",

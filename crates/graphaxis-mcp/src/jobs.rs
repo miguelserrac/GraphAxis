@@ -65,6 +65,32 @@ pub enum Job {
     Percolation(CurveParams),
 }
 
+impl Job {
+    /// Identificador estable del tipo de trabajo.
+    pub fn key(&self) -> &'static str {
+        match self {
+            Self::Degree => "degree",
+            Self::PageRank { .. } => "pagerank",
+            Self::Hits => "hits",
+            Self::Betweenness { .. } => "betweenness",
+            Self::Harmonic { .. } => "harmonic",
+            Self::KCore => "kcore",
+            Self::Clustering => "clustering",
+            Self::Communities { .. } => "communities",
+            Self::Components => "components",
+            Self::Critical => "critical",
+            Self::Path { .. } => "path",
+            Self::MaxFlow { .. } => "maxflow",
+            Self::Cycles(_) => "cycles",
+            Self::PassThrough(_) => "pass",
+            Self::Brokers(_) => "brokers",
+            Self::Outliers { .. } => "outliers",
+            Self::Impact => "impact",
+            Self::Percolation(_) => "percolation",
+        }
+    }
+}
+
 /// Instantánea de entrada; clonar el grafo solo copia punteros.
 #[derive(Clone)]
 pub struct JobInput {
@@ -348,10 +374,22 @@ fn detect(
 }
 
 /// Incorpora el resultado al estado. Devuelve `false` si el grafo cambió entretanto.
-pub fn apply(s: &mut SharedGraphState, o: &JobOutput) -> bool {
+pub fn apply(s: &mut SharedGraphState, job: &Job, o: &JobOutput) -> bool {
     if o.revision != s.graph_revision {
         return false;
     }
+    // Los extremos de caminos y flujos dependen de la numeración de nodos.
+    if !matches!(job, Job::Path { .. } | Job::MaxFlow { .. } | Job::Impact) {
+        s.last_jobs.insert(job.key(), job.clone());
+    }
+    for (name, _) in o.node_columns.iter().chain(&o.edge_columns) {
+        s.stale.metrics.remove(*name);
+    }
+    if let Some((kinds, _)) = &o.findings {
+        s.stale.findings.retain(|k| !kinds.contains(k));
+    }
+    s.stale.curves &= o.curves.is_none();
+    s.analysis_changed();
     let Some(g) = &mut s.graph else { return false };
     let kind = graphaxis_core::ColumnKind::Metric;
     for (name, c) in &o.node_columns {

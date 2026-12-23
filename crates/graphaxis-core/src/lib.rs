@@ -4,9 +4,11 @@
 //! exportación de formatos, proyectos reproducibles y datasets de demostración.
 
 pub mod bitset;
+pub mod cell;
 pub mod columns;
 pub mod datetime;
 pub mod demos;
+pub mod edit;
 pub mod error;
 pub mod filter;
 pub mod graph;
@@ -18,7 +20,9 @@ pub mod topology;
 pub mod view;
 
 pub use bitset::BitSet;
+pub use cell::{ColumnType, Value};
 pub use columns::{ColumnData, TextColumn};
+pub use edit::{Edit, On};
 pub use error::{Error, Msg, Result};
 pub use graph::{Graph, GraphBuilder, ParallelPolicy};
 pub use rng::Rng;

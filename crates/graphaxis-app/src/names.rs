@@ -93,35 +93,26 @@ pub fn demo(d: Demo, l: Lang) -> (&'static str, &'static str) {
     }
 }
 
-/// Clave estable y nombre de un trabajo.
-pub fn job(j: &Job, l: Lang) -> (&'static str, &'static str) {
+/// Nombre de un trabajo.
+pub fn job(j: &Job, l: Lang) -> &'static str {
     match j {
-        Job::Degree => ("degree", l.t("Grado y fuerza", "Degree and strength")),
-        Job::PageRank { .. } => ("pagerank", "PageRank"),
-        Job::Hits => ("hits", "HITS"),
-        Job::Betweenness { .. } => ("betweenness", l.t("Intermediación", "Betweenness")),
-        Job::Harmonic { .. } => ("harmonic", l.t("Cercanía armónica", "Harmonic closeness")),
-        Job::KCore => ("kcore", "K-Core"),
-        Job::Clustering => (
-            "clustering",
-            l.t("Agrupamiento y triángulos", "Clustering and triangles"),
-        ),
-        Job::Communities { .. } => ("communities", l.t("Comunidades", "Communities")),
-        Job::Components => (
-            "components",
-            l.t("Componentes conexos", "Connected components"),
-        ),
-        Job::Critical => ("critical", l.t("Puntos críticos", "Critical points")),
-        Job::Path { .. } => ("path", l.t("Camino más corto", "Shortest path")),
-        Job::MaxFlow { .. } => ("maxflow", l.t("Flujo máximo", "Maximum flow")),
-        Job::Cycles(_) => ("cycles", l.t("Ciclos sospechosos", "Suspicious cycles")),
-        Job::PassThrough(_) => ("pass", l.t("Nodos de paso", "Pass-through nodes")),
-        Job::Brokers(_) => ("brokers", l.t("Intermediarios", "Brokers")),
-        Job::Outliers { .. } => ("outliers", l.t("Valores atípicos", "Outliers")),
-        Job::Impact => ("impact", l.t("Simulación de caídas", "Removal simulation")),
-        Job::Percolation(_) => (
-            "percolation",
-            l.t("Curva de percolación", "Percolation curve"),
-        ),
+        Job::Degree => l.t("Grado y fuerza", "Degree and strength"),
+        Job::PageRank { .. } => "PageRank",
+        Job::Hits => "HITS",
+        Job::Betweenness { .. } => l.t("Intermediación", "Betweenness"),
+        Job::Harmonic { .. } => l.t("Cercanía armónica", "Harmonic closeness"),
+        Job::KCore => "K-Core",
+        Job::Clustering => l.t("Agrupamiento y triángulos", "Clustering and triangles"),
+        Job::Communities { .. } => l.t("Comunidades", "Communities"),
+        Job::Components => l.t("Componentes conexos", "Connected components"),
+        Job::Critical => l.t("Puntos críticos", "Critical points"),
+        Job::Path { .. } => l.t("Camino más corto", "Shortest path"),
+        Job::MaxFlow { .. } => l.t("Flujo máximo", "Maximum flow"),
+        Job::Cycles(_) => l.t("Ciclos sospechosos", "Suspicious cycles"),
+        Job::PassThrough(_) => l.t("Nodos de paso", "Pass-through nodes"),
+        Job::Brokers(_) => l.t("Intermediarios", "Brokers"),
+        Job::Outliers { .. } => l.t("Valores atípicos", "Outliers"),
+        Job::Impact => l.t("Simulación de caídas", "Removal simulation"),
+        Job::Percolation(_) => l.t("Curva de percolación", "Percolation curve"),
     }
 }

@@ -29,7 +29,7 @@ impl App {
                 let g = elide(ui, &name, egui::FontId::proportional(12.5), t.text2, 150.0);
                 let (r, resp) = ui.allocate_exact_size(g.size(), Sense::hover());
                 ui.painter().galley(r.min, g, t.text2);
-                let hint = match (&self.project_path, s.dirty) {
+                let hint = match (&s.path, s.dirty) {
                     (Some(p), _) => p.display().to_string(),
                     (None, true) => l.t("Cambios sin guardar", "Unsaved changes").into(),
                     (None, false) => name,

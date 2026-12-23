@@ -127,7 +127,7 @@ impl App {
             kv(
                 ui,
                 "SHA-256",
-                &g.data_hash.chars().take(12).collect::<String>(),
+                &g.hash().chars().take(12).collect::<String>(),
             );
         });
         if Btn::new(l.t("Importar otros datos", "Import other data"))
@@ -175,7 +175,7 @@ impl App {
                 widgets::check(ui, &mut style.show_labels, l.t("Etiquetas", "Labels")).changed();
         });
         if changed {
-            self.edit(s);
+            self.gesture(s, "Cambiar el aspecto", "Change appearance");
             s.style = style;
             s.touch();
         }
@@ -196,7 +196,7 @@ impl App {
                         .show(ui)
                         .clicked()
                     {
-                        s.checkpoint();
+                        s.checkpoint("Limpiar filtros", "Clear filters");
                         s.filters = Default::default();
                         s.apply_filters();
                     }
@@ -347,7 +347,7 @@ impl App {
             }
         }
         if changed {
-            self.edit(s);
+            self.gesture(s, "Cambiar filtros", "Change filters");
             s.filters = f;
             s.apply_filters();
         }
@@ -527,7 +527,7 @@ impl App {
             }
         });
         let mut remove = None;
-        for (i, b) in self.bookmarks.iter().enumerate() {
+        for (i, b) in s.bookmarks.iter().enumerate() {
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if Btn::icon(Icon::Trash)
@@ -545,7 +545,7 @@ impl App {
             });
         }
         if let Some(i) = remove {
-            self.bookmarks.remove(i);
+            s.bookmarks.remove(i);
             s.dirty = true;
         }
     }
@@ -554,7 +554,7 @@ impl App {
     fn job_row(&mut self, ui: &mut Ui, s: &mut SharedGraphState, job: Job, hint: &str) {
         let l = self.lang();
         let t = Tokens::of(ui);
-        let (key, name) = names::job(&job, l);
+        let (key, name) = (job.key(), names::job(&job, l));
         if self.progress_row(ui, key, name) {
             return;
         }
@@ -816,7 +816,7 @@ impl App {
 
     /// Botón principal que se sustituye por el progreso mientras calcula.
     fn big_button(&mut self, ui: &mut Ui, s: &mut SharedGraphState, job: Job, text: &str) {
-        let (key, _) = names::job(&job, self.lang());
+        let key = job.key();
         if self.progress_row(ui, key, text) {
             return;
         }

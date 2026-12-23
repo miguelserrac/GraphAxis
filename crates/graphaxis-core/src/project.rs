@@ -7,13 +7,13 @@ use crate::{
     graph::{Graph, GraphBuilder},
     io::{self, Imported, Mapping},
     table::{ColumnKind, Table},
-    view::{CameraBookmark, FilterState, Finding, LayoutKind, VisualStyle},
+    view::{CameraBookmark, FilterState, Finding, LayoutKind, Stale, VisualStyle},
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 /// Versión del esquema del archivo de proyecto.
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// Origen de los datos del proyecto.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -246,6 +246,12 @@ pub struct Project {
     pub dropped_edges: Vec<u32>,
     #[serde(default)]
     pub findings: Vec<Finding>,
+    /// Nodos que la física no desplaza.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pinned: Vec<u32>,
+    /// Resultados calculados antes de la última edición.
+    #[serde(default, skip_serializing_if = "Stale::is_empty")]
+    pub stale: Stale,
 }
 
 /// Resultado de abrir un proyecto.
@@ -296,11 +302,12 @@ impl Project {
         let m = graph.edge_count();
         p.dropped_nodes.retain(|&u| (u as usize) < n);
         p.dropped_edges.retain(|&e| (e as usize) < m);
+        p.pinned.retain(|&u| (u as usize) < n);
         p.findings.retain(|f| {
             f.nodes.iter().all(|&u| (u as usize) < n) && f.edges.iter().all(|&e| (e as usize) < m)
         });
         Ok(Loaded {
-            hash_matches: graph.data_hash == p.data_hash,
+            hash_matches: graph.hash() == p.data_hash,
             project: p,
             graph,
             positions,

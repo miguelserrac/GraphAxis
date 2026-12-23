@@ -800,6 +800,6 @@ fn reports_include_every_section() {
         let (md, html) = (report::markdown(&r), report::html(&r));
         assert!(md.contains(word) && html.contains(word));
         assert!(html.contains("<svg") && !md.contains("<svg"));
-        assert!(md.contains("PageRank") && md.contains(&g.data_hash));
+        assert!(md.contains("PageRank") && md.contains(g.hash()));
     }
 }

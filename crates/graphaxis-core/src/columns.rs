@@ -51,6 +51,50 @@ impl TextColumn {
         self.blob.len() + (self.ends.len() + self.codes.len()) * 4
     }
 
+    /// Copia con las filas indicadas. `u32::MAX` produce un nulo.
+    pub fn take(&self, rows: &[u32]) -> Self {
+        let pick = |&r: &u32| self.codes.get(r as usize).copied().unwrap_or(NULL_CODE);
+        Self {
+            blob: self.blob.clone(),
+            ends: self.ends.clone(),
+            codes: rows.iter().map(pick).collect(),
+        }
+    }
+
+    /// Sobrescribe filas sin duplicar textos ya presentes.
+    pub fn patch<'a>(&mut self, edits: impl Iterator<Item = (u32, Option<&'a str>)>) {
+        let edits: Vec<_> = edits.collect();
+        let mut known: HashMap<&str, u32> = edits
+            .iter()
+            .filter_map(|e| Some((e.1?, NULL_CODE)))
+            .collect();
+        if !known.is_empty() {
+            for c in 0..self.pool_len() as u32 {
+                if let Some(k) = known.get_mut(self.pool(c)) {
+                    *k = c;
+                }
+            }
+        }
+        for (row, s) in edits {
+            self.codes[row as usize] = match s {
+                None => NULL_CODE,
+                Some(s) => {
+                    let code = known.entry(s).or_insert(NULL_CODE);
+                    if *code == NULL_CODE {
+                        *code = self.ends.len() as u32;
+                        self.blob.push_str(s);
+                        self.ends.push(self.blob.len() as u32);
+                    }
+                    *code
+                }
+            };
+        }
+        // Tras muchas ediciones se sueltan los textos que ya nadie usa.
+        if self.pool_len() > 2 * self.len() + 1024 {
+            *self = self.iter().collect();
+        }
+    }
+
     /// Deduce el tipo de la columna analizando solo los textos distintos.
     pub fn infer(self) -> ColumnData {
         let used = self.ends.len();
@@ -301,11 +345,7 @@ impl ColumnData {
             Self::Bool(b) => Self::Bool(BitSet::from_fn(rows.len(), |i| {
                 (rows[i] as usize) < b.len() && b.get(rows[i])
             })),
-            Self::Text(t) => Self::Text(TextColumn {
-                blob: t.blob.clone(),
-                ends: t.ends.clone(),
-                codes: pick(&t.codes, rows, NULL_CODE),
-            }),
+            Self::Text(t) => Self::Text(t.take(rows)),
         }
     }
 

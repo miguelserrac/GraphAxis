@@ -102,7 +102,7 @@ fn undirected_flag_survives() {
     io::write_graphml(&p, &g, None, None).unwrap();
     let h = io::read_graphml(&p).unwrap();
     assert_same(&g, &h);
-    assert_eq!(g.data_hash, h.data_hash);
+    assert_eq!(g.hash(), h.hash());
 }
 
 fn project(g: &Graph, data: Option<Snapshot>, source: Source) -> Project {
@@ -110,7 +110,7 @@ fn project(g: &Graph, data: Option<Snapshot>, source: Source) -> Project {
         schema_version: SCHEMA_VERSION,
         name: g.name.clone(),
         seed: 42,
-        data_hash: g.data_hash.clone(),
+        data_hash: g.hash().to_owned(),
         source,
         mapping: Mapping::default(),
         data,
@@ -126,6 +126,8 @@ fn project(g: &Graph, data: Option<Snapshot>, source: Source) -> Project {
         dropped_nodes: vec![1, 9_999_999],
         dropped_edges: vec![],
         findings: vec![],
+        pinned: vec![1],
+        stale: Default::default(),
     }
 }
 

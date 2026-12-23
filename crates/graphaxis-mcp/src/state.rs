@@ -1,5 +1,6 @@
 //! Estado del grafo compartido entre la interfaz y el servidor MCP.
 
+use crate::{history::History, jobs::Job};
 use graphaxis_algo::{
     community::{CommunityInfo, Method},
     resilience::{Curve, Impact},
@@ -8,12 +9,14 @@ use graphaxis_core::{
     filter,
     io::Mapping,
     project::Source,
-    view::{metric, FilterState, Finding, Lang, LayoutKind, Palette, VisualStyle},
+    view::{
+        metric, CameraBookmark, FilterState, Finding, Lang, LayoutKind, Palette, Stale, VisualStyle,
+    },
     BitSet, Graph, Masks,
 };
 use graphaxis_layout::{ForceParams, PositionFrames, Timeline};
 use parking_lot::RwLock;
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 pub type Shared = Arc<RwLock<SharedGraphState>>;
 
@@ -75,19 +78,6 @@ impl Focus {
     }
 }
 
-/// Instantánea ligera para deshacer y rehacer.
-#[derive(Clone, Debug, PartialEq)]
-pub struct VisualSnapshot {
-    style: VisualStyle,
-    filters: FilterState,
-    focus: Focus,
-    selection: Vec<u32>,
-    isolated: Option<Arc<Vec<u32>>>,
-    dropped_nodes: Vec<u32>,
-    dropped_edges: Vec<u32>,
-}
-
-const MAX_UNDO: usize = 100;
 const MAX_LOG: usize = 500;
 
 pub struct SharedGraphState {
@@ -121,8 +111,25 @@ pub struct SharedGraphState {
     pub frames: Option<Arc<PositionFrames>>,
     pub log: Vec<LogEntry>,
     pub dirty: bool,
-    undo: Vec<VisualSnapshot>,
-    redo: Vec<VisualSnapshot>,
+    /// Encuadres guardados con nombre.
+    pub bookmarks: Vec<CameraBookmark>,
+    /// Archivo del proyecto abierto, si ya se guardó alguna vez.
+    pub path: Option<PathBuf>,
+    /// Cambia solo al abrir o crear otro proyecto, no al editarlo.
+    pub load_revision: u64,
+    /// Nodos que la física no desplaza.
+    pub pinned: BitSet,
+    /// Resultados calculados antes de la última edición de los datos.
+    pub stale: Stale,
+    pub history: History,
+    /// Posiciones tras una edición, hasta que la interfaz las recoge.
+    pub pending: Option<Arc<Vec<[f32; 2]>>>,
+    /// Nodos recolocados pendientes de enviar al motor de layout.
+    pub moves: Vec<(u32, [f32; 2])>,
+    /// Último trabajo de cada tipo, para repetirlo con los mismos parámetros.
+    pub last_jobs: HashMap<&'static str, Job>,
+    pub(crate) analysis_epoch: u64,
+    pub(crate) epochs: u64,
 }
 
 impl Default for SharedGraphState {
@@ -158,8 +165,17 @@ impl Default for SharedGraphState {
             frames: None,
             log: Vec::new(),
             dirty: false,
-            undo: Vec::new(),
-            redo: Vec::new(),
+            bookmarks: Vec::new(),
+            path: None,
+            load_revision: 0,
+            pinned: BitSet::default(),
+            stale: Stale::default(),
+            history: History::default(),
+            pending: None,
+            moves: Vec::new(),
+            last_jobs: HashMap::new(),
+            analysis_epoch: 0,
+            epochs: 0,
         }
     }
 }
@@ -199,8 +215,15 @@ impl SharedGraphState {
         self.curves.clear();
         self.notes.clear();
         self.frames = None;
-        self.undo.clear();
-        self.redo.clear();
+        self.history.clear();
+        self.stale = Stale::default();
+        self.last_jobs.clear();
+        self.pending = None;
+        self.moves.clear();
+        self.bookmarks.clear();
+        self.path = None;
+        self.pinned = BitSet::new(graph.node_count());
+        self.analysis_changed();
         let degrees = graphaxis_algo::centrality::degrees(&self.masks.view(&graph.topo));
         self.graph = Some(graph);
         if let Some(g) = &mut self.graph {
@@ -210,73 +233,9 @@ impl SharedGraphState {
             }
         }
         self.graph_revision += 1;
+        self.load_revision += 1;
         self.touch();
         self.dirty = false;
-    }
-
-    fn snapshot(&self) -> VisualSnapshot {
-        VisualSnapshot {
-            style: self.style.clone(),
-            filters: self.filters.clone(),
-            focus: self.focus.clone(),
-            selection: self.selection.clone(),
-            isolated: self.isolated.clone(),
-            dropped_nodes: self.masks.dropped_nodes.iter().collect(),
-            dropped_edges: self.masks.dropped_edges.iter().collect(),
-        }
-    }
-
-    fn restore(&mut self, s: VisualSnapshot) {
-        self.style = s.style;
-        self.filters = s.filters;
-        self.focus = s.focus;
-        self.selection = s.selection;
-        self.apply_filters();
-        self.set_isolated(s.isolated);
-        self.set_dropped(&s.dropped_nodes, &s.dropped_edges);
-    }
-
-    /// Guarda el estado visual actual antes de modificarlo.
-    pub fn checkpoint(&mut self) {
-        let s = self.snapshot();
-        if self.undo.last() != Some(&s) {
-            self.undo.push(s);
-            if self.undo.len() > MAX_UNDO {
-                self.undo.remove(0);
-            }
-        }
-        self.redo.clear();
-    }
-
-    pub fn undo(&mut self) -> bool {
-        let now = self.snapshot();
-        // Omite instantáneas idénticas al estado actual.
-        while let Some(s) = self.undo.pop() {
-            if s != now {
-                self.redo.push(now);
-                self.restore(s);
-                return true;
-            }
-        }
-        false
-    }
-
-    pub fn redo(&mut self) -> bool {
-        let Some(s) = self.redo.pop() else {
-            return false;
-        };
-        let now = self.snapshot();
-        self.undo.push(now);
-        self.restore(s);
-        true
-    }
-
-    pub fn can_undo(&self) -> bool {
-        !self.undo.is_empty()
-    }
-
-    pub fn can_redo(&self) -> bool {
-        !self.redo.is_empty()
     }
 
     /// Reevalúa los filtros sobre las máscaras.

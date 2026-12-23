@@ -1,6 +1,8 @@
 //! Estado visual serializable: estilo, filtros, marcadores y hallazgos.
 
+use crate::columns::ColumnData;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 /// Nombres canónicos de las métricas que escriben los algoritmos.
 pub mod metric {
@@ -29,12 +31,54 @@ pub mod metric {
     pub const FLOW: &str = "flow";
     pub const MIN_CUT: &str = "min_cut";
     pub const EDGE_OUTLIER: &str = "outlier_z";
+    pub const EIGENVECTOR: &str = "eigenvector";
+    pub const KATZ: &str = "katz";
+    pub const TOPO_ORDER: &str = "topological_order";
+    pub const CRITICAL: &str = "critical_path";
+    pub const FOREST: &str = "spanning_forest";
+
+    /// Nombres que escriben los algoritmos y no puede usar una columna propia.
+    const ALL: [&str; 29] = [
+        DEGREE,
+        IN_DEGREE,
+        OUT_DEGREE,
+        STRENGTH,
+        IN_STRENGTH,
+        OUT_STRENGTH,
+        PAGERANK,
+        HUB,
+        AUTHORITY,
+        BETWEENNESS,
+        HARMONIC,
+        KCORE,
+        CLUSTERING,
+        TRIANGLES,
+        COMMUNITY,
+        WCC,
+        SCC,
+        ARTICULATION,
+        PARTICIPATION,
+        PASS_THROUGH,
+        OUTLIER,
+        BRIDGE,
+        FLOW,
+        MIN_CUT,
+        EIGENVECTOR,
+        KATZ,
+        TOPO_ORDER,
+        CRITICAL,
+        FOREST,
+    ];
+
+    pub fn is_reserved(name: &str) -> bool {
+        ALL.contains(&name)
+    }
 
     /// Métricas cuyos valores son etiquetas y no magnitudes.
     pub fn is_categorical(name: &str) -> bool {
         matches!(
             name,
-            COMMUNITY | WCC | SCC | ARTICULATION | BRIDGE | MIN_CUT
+            COMMUNITY | WCC | SCC | ARTICULATION | BRIDGE | MIN_CUT | CRITICAL | FOREST
         )
     }
 }
@@ -235,6 +279,13 @@ pub enum AttrOp {
     Contains { text: String },
 }
 
+impl AttrOp {
+    /// Si la operación tiene sentido sobre esa columna.
+    pub fn accepts(&self, c: &ColumnData) -> bool {
+        !matches!(self, Self::Range { .. }) || c.is_numeric()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AttrFilter {
     /// `true` si se aplica a aristas en lugar de a nodos.
@@ -294,6 +345,23 @@ impl FindingKind {
             Self::Bridge => "bridge",
             Self::MinCut => "min_cut",
         }
+    }
+}
+
+/// Resultados anteriores a la última edición de los datos.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Stale {
+    /// Métricas de nodos o aristas.
+    pub metrics: BTreeSet<String>,
+    pub findings: Vec<FindingKind>,
+    /// Curvas de percolación.
+    pub curves: bool,
+}
+
+impl Stale {
+    pub fn is_empty(&self) -> bool {
+        self.metrics.is_empty() && self.findings.is_empty() && !self.curves
     }
 }
 

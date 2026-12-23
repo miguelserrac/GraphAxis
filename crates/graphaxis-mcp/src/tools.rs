@@ -462,7 +462,7 @@ fn run(hub: &Hub, job: Job) -> Result<JobOutput, String> {
         JobInput::capture(&s).ok_or(NO_GRAPH)?
     };
     let out = jobs::execute(&job, &input, &Task::default()).map_err(|e| e.to_string())?;
-    if !jobs::apply(&mut hub.state.write(), &out) {
+    if !jobs::apply(&mut hub.state.write(), &job, &out) {
         return Err("The graph changed while the algorithm was running; try again.".into());
     }
     hub.send(VisualCommand::Refresh);
@@ -482,7 +482,7 @@ fn distribution(c: &ColumnData) -> Value {
 fn focus(hub: &Hub, nodes: Vec<u32>, edges: Vec<u32>) {
     {
         let mut s = hub.state.write();
-        s.checkpoint();
+        s.checkpoint("Resaltar subgrafo", "Highlight subgraph");
         s.focus = Focus {
             nodes: nodes.clone(),
             edges,
@@ -577,7 +577,7 @@ pub fn call(hub: &Hub, name: &str, args: &Map<String, Value>) -> Result<Outcome,
             {
                 let mut s = hub.state.write();
                 graph(&s)?;
-                s.checkpoint();
+                s.checkpoint("Restablecer la vista", "Reset view");
                 s.reset_view();
                 if a.bool("clear_filters", false) {
                     s.filters = FilterState::default();
@@ -632,7 +632,7 @@ fn summary(s: &SharedGraphState) -> ToolResult {
         "directed": g.topo.directed,
         "density": r(g.topo.density()),
         "components": c.count(), "giant_component": c.largest(),
-        "seed": s.seed, "data_hash": g.data_hash,
+        "seed": s.seed, "data_hash": g.hash(),
         "node_columns": columns(&g.nodes), "edge_columns": columns(&g.edges),
         "node_metrics": metrics(&g.nodes), "edge_metrics": metrics(&g.edges),
         "time_range": s.timeline.as_ref().map(|t| [datetime::format_iso(t.min), datetime::format_iso(t.max)]),
@@ -917,7 +917,7 @@ fn centrality(hub: &Hub, a: &Args<'_>, note: &mut String) -> ToolResult {
     let out = run(hub, job)?;
     let mut s = hub.state.write();
     if a.bool("apply_size", false) {
-        s.checkpoint();
+        s.checkpoint("Tamaño por métrica", "Size by metric");
         s.style.size_by = Some(columns[0].to_owned());
         s.touch();
         hub.send(VisualCommand::Refresh);
@@ -945,7 +945,7 @@ fn communities(hub: &Hub, a: &Args<'_>, note: &mut String) -> ToolResult {
     let out = run(hub, Job::Communities { method, resolution })?;
     let mut s = hub.state.write();
     if a.bool("apply_color", true) {
-        s.checkpoint();
+        s.checkpoint("Color por comunidad", "Color by community");
         s.style.color_by = Some(metric::COMMUNITY.into());
         s.touch();
         hub.send(VisualCommand::Refresh);
@@ -1223,7 +1223,7 @@ fn removal(hub: &Hub, a: &Args<'_>, note: &mut String) -> ToolResult {
             shown.push(g.topo.edge_sources[e as usize]);
             shown.push(g.topo.edge_targets[e as usize]);
         }
-        s.checkpoint();
+        s.checkpoint("Simular caída", "Simulate removal");
         if let Some(t) = terminals {
             s.terminals = t;
         }
@@ -1312,7 +1312,7 @@ fn isolate(hub: &Hub, a: &Args<'_>, note: &mut String) -> ToolResult {
     let count = keep.as_ref().map(Vec::len);
     {
         let mut s = hub.state.write();
-        s.checkpoint();
+        s.checkpoint("Aislar nodos", "Isolate nodes");
         s.set_isolated(keep.clone().map(Arc::new));
     }
     hub.send(VisualCommand::Refresh);
@@ -1383,7 +1383,7 @@ fn style(hub: &Hub, a: &Args<'_>, note: &mut String) -> ToolResult {
     };
     let layout = a.str("layout").and_then(LayoutKind::from_key);
 
-    s.checkpoint();
+    s.checkpoint("Estilo y filtros", "Style and filters");
     let mut done: Vec<&str> = a.0.keys().map(String::as_str).collect();
     done.sort_unstable();
     *note = done.join(", ");

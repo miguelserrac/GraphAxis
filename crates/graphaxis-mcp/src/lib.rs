@@ -4,14 +4,18 @@
 //! las órdenes visuales llegan a la interfaz por un canal y un repintado.
 
 pub mod config;
+pub mod history;
 pub mod jobs;
 pub mod protocol;
+pub mod recovery;
 pub mod schema;
 pub mod server;
+pub mod session;
 pub mod state;
 pub mod tools;
 
 pub use config::McpConfig;
+pub use history::Applied;
 pub use jobs::{Job, JobInput, JobOutput};
 pub use server::{Hub, McpServer};
 pub use state::{Shared, SharedGraphState, VisualCommand};

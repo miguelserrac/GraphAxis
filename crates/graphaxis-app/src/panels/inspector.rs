@@ -301,7 +301,7 @@ impl App {
         };
         let kind = if dropped { Kind::Normal } else { Kind::Danger };
         if Btn::new(text).kind(kind).full().show(ui).clicked() {
-            s.checkpoint();
+            s.checkpoint("Simular caída de arista", "Simulate edge removal");
             let mut set = s.masks.dropped_edges.clone();
             set.set(e, !dropped);
             let n: Vec<u32> = s.masks.dropped_nodes.iter().collect();

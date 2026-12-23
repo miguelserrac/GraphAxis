@@ -508,7 +508,7 @@ mod tests {
     #[test]
     fn generation_is_deterministic() {
         for demo in [Demo::Fraud, Demo::SupplyChain, Demo::SoftwareDeps] {
-            assert_eq!(demo.build().data_hash, demo.build().data_hash);
+            assert_eq!(demo.build().hash(), demo.build().hash());
         }
     }
 }

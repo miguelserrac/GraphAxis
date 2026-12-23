@@ -349,9 +349,9 @@ fn every_tool_works_on_a_real_graph() {
     assert!(h.hub.state.read().has_drops());
 
     // Deshacer revierte la última acción visual y rehacer la repite.
-    assert!(h.hub.state.write().undo());
+    assert!(h.hub.state.write().undo().is_some());
     assert!(!h.hub.state.read().has_drops());
-    assert!(h.hub.state.write().redo());
+    assert!(h.hub.state.write().redo().is_some());
     assert!(h.hub.state.read().has_drops());
 
     h.call("focus_subgraph", json!({ "node_ids": [a, b] }));

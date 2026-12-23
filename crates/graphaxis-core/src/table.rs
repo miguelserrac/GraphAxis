@@ -59,8 +59,12 @@ impl Table {
 
     /// Añade la columna o reemplaza la que tenga el mismo nombre.
     pub fn set(&mut self, name: &str, kind: ColumnKind, data: ColumnData) {
+        self.set_shared(name, kind, Arc::new(data));
+    }
+
+    /// Como [`Table::set`], sin copiar datos ya compartidos.
+    pub fn set_shared(&mut self, name: &str, kind: ColumnKind, data: Arc<ColumnData>) {
         assert_eq!(data.len(), self.len, "longitud de la columna {name}");
-        let data = Arc::new(data);
         match self.columns.iter_mut().find(|c| &*c.name == name) {
             Some(c) => {
                 c.kind = kind;

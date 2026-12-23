@@ -69,6 +69,8 @@ pub struct ForceSim {
     active: Vec<u32>,
     active_mask: BitSet,
     edge_mask: BitSet,
+    /// Nodos fijados: ejercen fuerza pero no se desplazan.
+    pinned: BitSet,
     community: Vec<u32>,
     centroids: Vec<[f32; 3]>,
     tree: QuadTree,
@@ -115,6 +117,7 @@ impl ForceSim {
             active: Vec::new(),
             active_mask: BitSet::full(n),
             edge_mask: BitSet::full(m),
+            pinned: BitSet::new(n),
             community: Vec::new(),
             centroids: Vec::new(),
             tree: QuadTree::default(),
@@ -161,6 +164,33 @@ impl ForceSim {
             self.pos_y[i] = p[1];
         }
         self.reheat();
+    }
+
+    pub fn set_pinned(&mut self, nodes: BitSet) {
+        self.pinned = nodes;
+    }
+
+    pub fn is_pinned(&self, u: u32) -> bool {
+        self.pinned.get(u)
+    }
+
+    /// Coloca nodos sueltos sin devolver energía al resto.
+    pub fn place(&mut self, nodes: &[(u32, [f32; 2])]) {
+        for &(u, p) in nodes {
+            let u = u as usize;
+            if u < self.len() {
+                (self.pos_x[u], self.pos_y[u]) = (p[0], p[1]);
+                (self.vel_x[u], self.vel_y[u]) = (0.0, 0.0);
+            }
+        }
+    }
+
+    /// Anula el enfriamiento para que la física reaccione a un arrastre.
+    pub fn stir(&mut self) {
+        self.cooling = self.cooling.max(0.35);
+        self.best_motion = f32::MAX;
+        self.stale = 0;
+        self.calm = 0;
     }
 
     pub fn set_params(&mut self, p: ForceParams) {
@@ -270,8 +300,13 @@ impl ForceSim {
             ForceKind::FruchtermanReingold => self.integrate_fr(),
         };
         if self.params.prevent_overlap {
-            self.grid
-                .relax(&mut self.pos_x, &mut self.pos_y, &self.radius, &self.active);
+            self.grid.relax(
+                &mut self.pos_x,
+                &mut self.pos_y,
+                &self.radius,
+                &self.active,
+                &self.pinned,
+            );
         }
         self.cool_down(moved);
     }
@@ -436,6 +471,9 @@ impl ForceSim {
         let cap = 10.0 * (n as f32).sqrt().max(4.0);
         let mut moved = 0.0f64;
         for &i in &self.active {
+            if self.pinned.get(i) {
+                continue;
+            }
             let i = i as usize;
             let (dx, dy) = (self.disp_x[i], self.disp_y[i]);
             let sw = self.mass[i] * (dx - self.vel_x[i]).hypot(dy - self.vel_y[i]);
@@ -456,6 +494,9 @@ impl ForceSim {
         let temp = self.fr_k() * 1.5 * self.cooling;
         let mut moved = 0.0f64;
         for &i in &self.active {
+            if self.pinned.get(i) {
+                continue;
+            }
             let i = i as usize;
             let (dx, dy) = (self.disp_x[i], self.disp_y[i]);
             let len = dx.hypot(dy).max(1e-6);
@@ -513,7 +554,7 @@ struct OverlapGrid {
 }
 
 impl OverlapGrid {
-    fn relax(&mut self, x: &mut [f32], y: &mut [f32], r: &[f32], ids: &[u32]) {
+    fn relax(&mut self, x: &mut [f32], y: &mut [f32], r: &[f32], ids: &[u32], pinned: &BitSet) {
         let max_r = ids.iter().fold(0.0f32, |a, &i| a.max(r[i as usize]));
         if max_r <= 0.0 {
             return;
@@ -596,6 +637,9 @@ impl OverlapGrid {
             shift[u] = acc;
         }
         for &i in ids {
+            if pinned.get(i) {
+                continue;
+            }
             let u = i as usize;
             x[u] += shift[u][0];
             y[u] += shift[u][1];
@@ -732,6 +776,29 @@ mod tests {
         let r = |i: usize| s.pos_x[i].hypot(s.pos_y[i]);
         let main = (0..600).map(r).fold(0.0, f32::max);
         assert!(r(600) < 3.0 * main, "{} frente a {main}", r(600));
+    }
+
+    #[test]
+    fn pinned_nodes_stay_put_while_the_rest_moves() {
+        for kind in [ForceKind::ForceAtlas2, ForceKind::FruchtermanReingold] {
+            let g = Demo::SupplyChain.build();
+            let pos = initial_positions(g.node_count(), 5);
+            let params = ForceParams {
+                kind,
+                prevent_overlap: true,
+                ..Default::default()
+            };
+            let mut s = ForceSim::new(g.topo.clone(), &pos, params);
+            s.set_radii(&vec![20.0; g.node_count()]);
+            s.set_pinned(BitSet::from_indices(g.node_count(), [3, 40]));
+            s.place(&[(40, [500.0, -20.0])]);
+            for _ in 0..30 {
+                s.step();
+            }
+            assert_eq!(s.position(3), pos[3]);
+            assert_eq!(s.position(40), [500.0, -20.0]);
+            assert_ne!(s.position(4), pos[4]);
+        }
     }
 
     #[test]

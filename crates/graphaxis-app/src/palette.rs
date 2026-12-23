@@ -144,7 +144,7 @@ impl App {
             ];
             v.extend(jobs.into_iter().map(|j| {
                 (
-                    format!("{run}: {}", names::job(&j, l).1),
+                    format!("{run}: {}", names::job(&j, l)),
                     "",
                     Icon::Play,
                     Cmd::Run(j),

@@ -506,7 +506,7 @@ impl App {
                 .show(ui)
                 .clicked()
             {
-                s.checkpoint();
+                s.checkpoint("Mostrar u ocultar etiquetas", "Toggle labels");
                 s.style.show_labels = !on;
                 s.touch();
             }
@@ -687,7 +687,7 @@ impl App {
                 ui.painter()
                     .galley(r.min + vec2(2.0, 0.0), g.clone(), t.text);
                 resp.on_hover_text(&n.text);
-                if n.mcp && s.can_undo() {
+                if n.mcp && s.history.can_undo() {
                     undo |= Btn::new(l.t("Deshacer", "Undo"))
                         .with(Icon::Undo)
                         .kind(Kind::Ghost)

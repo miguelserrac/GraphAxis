@@ -175,7 +175,7 @@ pub fn name_of(key: &str, l: graphaxis_core::view::Lang) -> String {
         Job::Percolation(Default::default()),
     ];
     all.iter()
-        .map(|j| names::job(j, l))
+        .map(|j| (j.key(), names::job(j, l)))
         .find(|(k, _)| *k == key)
         .map_or_else(|| key.to_owned(), |(_, n)| n.to_owned())
 }

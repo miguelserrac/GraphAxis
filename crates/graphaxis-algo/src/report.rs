@@ -147,7 +147,7 @@ fn build(r: &ReportInput<'_>) -> Vec<Block> {
             datetime::format_iso(r.generated_at),
             l.t("semilla", "seed"),
             r.seed,
-            g.data_hash
+            g.hash()
         )),
         Block::H2(s("Resumen topológico", "Topology summary")),
     ];

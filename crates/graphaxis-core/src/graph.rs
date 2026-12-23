@@ -8,7 +8,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// Tratamiento de aristas paralelas durante la importación.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,6 +84,11 @@ impl IdIndex {
         None
     }
 
+    /// Identificadores en orden de fila.
+    pub fn column(&self) -> &TextColumn {
+        &self.ids
+    }
+
     pub fn len(&self) -> usize {
         self.ids.len()
     }
@@ -112,8 +117,8 @@ pub struct Graph {
     pub positions: Option<Arc<Vec<[f32; 2]>>>,
     /// Colores RGBA presentes en el archivo de origen.
     pub colors: Option<Arc<Vec<u32>>>,
-    /// SHA-256 del contenido lógico del grafo.
-    pub data_hash: String,
+    /// SHA-256 del contenido, calculado al pedirlo por primera vez.
+    pub(crate) hash: Arc<OnceLock<String>>,
 }
 
 impl Graph {
@@ -167,8 +172,18 @@ impl Graph {
             + self.edges.memory_bytes()
     }
 
+    /// SHA-256 del contenido lógico. Tras una edición se recalcula una vez.
+    pub fn hash(&self) -> &str {
+        self.hash.get_or_init(|| self.compute_hash())
+    }
+
+    /// El hash si ya se conoce, sin calcularlo.
+    pub fn known_hash(&self) -> Option<&str> {
+        self.hash.get().map(String::as_str)
+    }
+
     /// SHA-256 sobre identificadores, topología, pesos y atributos de origen.
-    pub fn compute_hash(&self) -> String {
+    fn compute_hash(&self) -> String {
         let mut h = Sha256::new();
         h.update([u8::from(self.topo.directed)]);
         h.update((self.node_count() as u64).to_le_bytes());
@@ -340,7 +355,7 @@ impl GraphBuilder {
             edges.set(&name, ColumnKind::Attribute, c);
         }
         let exists = |t: &Table, c: Option<String>| c.filter(|c| t.column(c).is_some());
-        let mut g = Graph {
+        let g = Graph {
             name: self.name,
             topo: Arc::new(Topology::new(n, self.directed, src, dst, weights)),
             ids: Arc::new(IdIndex::new(ids)?),
@@ -351,9 +366,9 @@ impl GraphBuilder {
             edges,
             positions: self.positions.filter(|p| p.len() == n).map(Arc::new),
             colors: self.colors.filter(|c| c.len() == n).map(Arc::new),
-            data_hash: String::new(),
+            hash: Arc::default(),
         };
-        g.data_hash = g.compute_hash();
+        g.hash();
         Ok(g)
     }
 }
@@ -430,8 +445,8 @@ mod tests {
         let g = build(ParallelPolicy::Keep, true);
         assert_eq!(g.resolve("y"), Some(1));
         assert_eq!(g.resolve("z"), None);
-        assert_eq!(g.data_hash.len(), 64);
-        assert_eq!(g.data_hash, build(ParallelPolicy::Keep, true).data_hash);
-        assert_ne!(g.data_hash, build(ParallelPolicy::Keep, false).data_hash);
+        assert_eq!(g.hash().len(), 64);
+        assert_eq!(g.hash(), build(ParallelPolicy::Keep, true).hash());
+        assert_ne!(g.hash(), build(ParallelPolicy::Keep, false).hash());
     }
 }

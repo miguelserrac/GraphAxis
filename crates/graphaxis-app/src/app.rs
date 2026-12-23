@@ -14,7 +14,7 @@ use egui::{Context, Key, KeyboardShortcut, Modifiers, ViewportCommand};
 use graphaxis_algo::{
     anomaly::{BrokerParams, CycleParams, PassThroughParams},
     centrality::DEFAULT_PIVOTS,
-    community::{self, Method},
+    community::Method,
     paths::{ego_network, Direction, Path as GraphPath},
     report::fmt_num,
     resilience::CurveParams,
@@ -23,7 +23,7 @@ use graphaxis_algo::{
 use graphaxis_core::{
     demos::Demo,
     io::{self, Imported, Mapping, RawTable},
-    project::{load_source, Loaded, Project, Snapshot, Source, SCHEMA_VERSION},
+    project::{load_source, Loaded, Project, Source},
     view::{metric, AttrFilter, CameraBookmark, Finding, FindingKind, Lang, LayoutKind, Palette},
     BitSet, ColumnData, Graph,
 };
@@ -193,6 +193,7 @@ pub struct App {
 
     pub engine: Option<LayoutEngine>,
     revision: u64,
+    load_revision: u64,
     pub positions: Arc<Vec<[f32; 2]>>,
     spare: Arc<Vec<[f32; 2]>>,
     pub position_version: u64,
@@ -223,8 +224,6 @@ pub struct App {
     pub flow: Option<(f64, usize)>,
     pub notices: Vec<Notice>,
     pub forms: Forms,
-    pub bookmarks: Vec<CameraBookmark>,
-    pub project_path: Option<PathBuf>,
 
     pub dialog: Option<Dialog>,
     pub palette: PaletteState,
@@ -312,6 +311,7 @@ impl App {
             server_error: None,
             engine: None,
             revision: 0,
+            load_revision: 0,
             positions: Arc::default(),
             spare: Arc::default(),
             position_version: 0,
@@ -339,8 +339,6 @@ impl App {
             flow: None,
             notices: Vec::new(),
             forms: Forms::default(),
-            bookmarks: Vec::new(),
-            project_path: None,
             dialog: None,
             palette: PaletteState::default(),
             left_tab: LeftTab::Data,
@@ -427,9 +425,9 @@ impl App {
     }
 
     /// Guarda un punto de deshacer una sola vez por gesto del ratón.
-    pub fn edit(&mut self, s: &mut SharedGraphState) {
+    pub fn gesture(&mut self, s: &mut SharedGraphState, es: &str, en: &str) {
         if !self.gesture {
-            s.checkpoint();
+            s.checkpoint(es, en);
             self.gesture = true;
         }
     }
@@ -458,7 +456,7 @@ impl App {
 
     /// Lanza un algoritmo con progreso y cancelación.
     pub fn run(&mut self, s: &SharedGraphState, job: Job) {
-        let (key, _) = names::job(&job, self.lang());
+        let key = job.key();
         if self.is_running(key) {
             return;
         }
@@ -501,13 +499,13 @@ impl App {
                 return;
             }
         };
-        if !jobs::apply(s, &out) {
+        if !jobs::apply(s, &job, &out) {
             return;
         }
         self.done.insert(key, out.millis);
-        let name = names::job(&job, l).1;
+        let name = names::job(&job, l);
         let size_by = |s: &mut SharedGraphState, c: &str| {
-            s.checkpoint();
+            s.checkpoint("Tamaño por métrica", "Size by metric");
             s.style.size_by = Some(c.into());
             s.touch();
         };
@@ -520,7 +518,7 @@ impl App {
             Job::KCore => size_by(s, metric::KCORE),
             Job::Clustering => size_by(s, metric::CLUSTERING),
             Job::Communities { .. } => {
-                s.checkpoint();
+                s.checkpoint("Color por comunidad", "Color by community");
                 s.style.color_by = Some(metric::COMMUNITY.into());
                 s.touch();
                 if let Some(c) = &out.communities {
@@ -656,7 +654,7 @@ impl App {
         }
         nodes.sort_unstable();
         nodes.dedup();
-        s.checkpoint();
+        s.checkpoint("Resaltar subgrafo", "Highlight subgraph");
         s.selection.clear();
         s.selected_edge = None;
         s.focus.nodes.clone_from(&nodes);
@@ -678,7 +676,7 @@ impl App {
     }
 
     pub fn isolate(&mut self, s: &mut SharedGraphState, nodes: Option<Vec<u32>>) {
-        s.checkpoint();
+        s.checkpoint("Aislar nodos", "Isolate nodes");
         s.set_isolated(nodes.clone().map(Arc::new));
         match nodes {
             Some(n) => self.fly(s, &n),
@@ -704,7 +702,7 @@ impl App {
             self.error(self.t("Selecciona al menos un nodo", "Select at least one node"));
             return;
         }
-        s.checkpoint();
+        s.checkpoint("Simular caída", "Simulate removal");
         let mut set = s.masks.dropped_nodes.clone();
         let all = nodes.iter().all(|&u| set.get(u));
         for &u in nodes {
@@ -789,14 +787,14 @@ impl App {
     ) {
         s.seed = self.settings.seed;
         s.load(g, source, mapping);
-        self.project_path = None;
-        self.bookmarks.clear();
         self.attach(s);
     }
 
     /// Conecta layout, cámara y escena con el grafo recién cargado.
     fn attach(&mut self, s: &mut SharedGraphState) {
         self.revision = s.graph_revision;
+        self.load_revision = s.load_revision;
+        s.pending = None;
         for r in &self.running {
             r.task.cancel();
         }
@@ -821,6 +819,7 @@ impl App {
         };
         let ctx = self.ctx.clone();
         let e = LayoutEngine::new(g.topo.clone(), &pos, s.force, move || ctx.request_repaint());
+        e.set_pinned(s.pinned.clone());
         s.frames = Some(e.frames.clone());
         self.positions = Arc::new(pos);
         self.position_version += 1;
@@ -868,39 +867,11 @@ impl App {
     }
 
     fn load_project(&mut self, s: &mut SharedGraphState, l: Loaded, path: PathBuf) {
-        let Loaded {
-            project: p,
-            mut graph,
-            positions,
-            hash_matches,
-        } = l;
-        if positions.is_some() {
-            graph.positions = positions.map(Arc::new);
-        }
-        s.load(graph, p.source, p.mapping);
-        s.name = p.name;
-        s.seed = p.seed;
-        s.layout = p.layout;
-        s.force = serde_json::from_value(p.layout_params).unwrap_or_default();
-        s.filters = p.filters;
-        s.style = p.style;
-        s.apply_filters();
-        s.set_dropped(&p.dropped_nodes, &p.dropped_edges);
-        s.findings = p.findings;
-        if let (Some(c), Some(g)) = (s.community_labels(), &s.graph) {
-            let v = graphaxis_core::GraphView::full(&g.topo);
-            s.communities = Some(graphaxis_mcp::state::CommunitySummary {
-                method: self.forms.method,
-                resolution: 1.0,
-                modularity: community::modularity(&v, &c, 1.0),
-                info: community::summarize(&g.topo, &c),
-            });
-        }
+        let hash_matches = l.hash_matches;
+        s.open(l);
         self.attach(s);
-        s.dirty = false;
-        self.bookmarks = p.bookmarks;
         self.settings.remember(&path);
-        self.project_path = Some(path);
+        s.path = Some(path);
         if hash_matches {
             let t = format!(
                 "{} {}",
@@ -917,42 +888,18 @@ impl App {
     }
 
     fn save_to(&mut self, s: &mut SharedGraphState, path: PathBuf) {
-        let Some(g) = s.graph.clone() else { return };
+        if s.graph.is_none() {
+            return;
+        }
         if let Some(n) = path.file_stem() {
             s.name = n.to_string_lossy().into_owned();
         }
-        let positions = self.engine.as_ref().map(|e| e.frames.clone());
-        let demo = matches!(s.source, Source::Demo { .. });
-        let computed = g.nodes.metrics().count() + g.edges.metrics().count() > 1;
-        let embed = matches!(s.source, Source::Embedded)
-            || (self.settings.embed_data && (!demo || computed));
-        let mut p = Project {
-            schema_version: SCHEMA_VERSION,
-            name: s.name.clone(),
-            seed: s.seed,
-            data_hash: g.data_hash.clone(),
-            source: s.source.clone(),
-            mapping: s.mapping.clone(),
-            data: None,
-            positions: Vec::new(),
-            layout: s.layout,
-            layout_params: serde_json::to_value(s.force).unwrap_or_default(),
-            filters: s.filters.clone(),
-            style: s.style.clone(),
-            bookmarks: self.bookmarks.clone(),
-            dropped_nodes: s.masks.dropped_nodes.iter().collect(),
-            dropped_edges: s.masks.dropped_edges.iter().collect(),
-            findings: s.findings.clone(),
+        let Some(job) = s.save_job(self.settings.embed_data) else {
+            return;
         };
         let (l, version) = (self.lang(), s.version);
         self.spawn("save", move || {
-            if embed {
-                p.data = Some(Snapshot::capture(&g));
-            }
-            if let Some(f) = positions {
-                p.positions = f.snapshot().into_iter().flatten().collect();
-            }
-            Some(match p.save(&path) {
+            Some(match job.write(&path) {
                 Ok(()) => Event::Saved(path, version),
                 Err(e) => Event::Failed("save", e.text(l)),
             })
@@ -1018,7 +965,7 @@ impl App {
                 }
                 self.settings.remember(&p);
                 let t = format!("{} {}", l.t("Guardado en", "Saved to"), p.display());
-                self.project_path = Some(p);
+                s.path = Some(p);
                 self.notify(t);
                 if let Some(Dialog::Unsaved(after, true)) = self.dialog.take() {
                     self.resume(s, after);
@@ -1063,7 +1010,7 @@ impl App {
     }
 
     pub fn save(&mut self, s: &mut SharedGraphState) {
-        match self.project_path.clone() {
+        match s.path.clone() {
             Some(p) => self.save_to(s, p),
             None => self.pick(Pick::SaveAs, &file_name(&s.name)),
         }
@@ -1092,16 +1039,14 @@ impl App {
                     ))
                 });
             }
-            Cmd::Undo => {
-                if !s.undo() {
-                    self.notify(self.t("Nada que deshacer", "Nothing to undo"));
-                }
-            }
-            Cmd::Redo => {
-                if !s.redo() {
-                    self.notify(self.t("Nada que rehacer", "Nothing to redo"));
-                }
-            }
+            Cmd::Undo => match s.undo() {
+                Some(_) => {}
+                None => self.notify(self.t("Nada que deshacer", "Nothing to undo")),
+            },
+            Cmd::Redo => match s.redo() {
+                Some(_) => {}
+                None => self.notify(self.t("Nada que rehacer", "Nothing to redo")),
+            },
             Cmd::ToggleTheme => {
                 self.settings.dark = !self.settings.dark;
                 self.apply_theme();
@@ -1142,7 +1087,7 @@ impl App {
             Cmd::Escape => {
                 if !s.focus.is_empty() || !s.selection.is_empty() || s.selected_edge.is_some() {
                     if !s.focus.is_empty() {
-                        s.checkpoint();
+                        s.checkpoint("Quitar el resaltado", "Clear highlight");
                     }
                     s.focus = Default::default();
                     s.selection.clear();
@@ -1151,7 +1096,7 @@ impl App {
                 }
             }
             Cmd::ResetView => {
-                s.checkpoint();
+                s.checkpoint("Restablecer la vista", "Reset view");
                 s.reset_view();
                 self.auto_fit = true;
                 self.fit(s);
@@ -1165,15 +1110,15 @@ impl App {
                 self.toggle_drop(s, &n);
             }
             Cmd::RestoreDrops => {
-                s.checkpoint();
+                s.checkpoint("Restaurar caídas", "Restore removals");
                 s.set_dropped(&[], &[]);
             }
             Cmd::Bookmark => {
                 let name = match self.forms.bookmark.trim() {
-                    "" => format!("{} {}", self.t("Vista", "View"), self.bookmarks.len() + 1),
+                    "" => format!("{} {}", self.t("Vista", "View"), s.bookmarks.len() + 1),
                     t => t.to_owned(),
                 };
-                self.bookmarks.push(CameraBookmark {
+                s.bookmarks.push(CameraBookmark {
                     name,
                     center: self.camera.center,
                     zoom: self.camera.zoom,
@@ -1244,11 +1189,7 @@ impl App {
         }
         while let Ok(c) = self.commands.try_recv() {
             match c {
-                VisualCommand::GraphReplaced => {
-                    self.project_path = None;
-                    self.bookmarks.clear();
-                }
-                VisualCommand::Refresh => {}
+                VisualCommand::GraphReplaced | VisualCommand::Refresh => {}
                 VisualCommand::FlyTo(n) => {
                     self.sync_graph(s);
                     self.fly(s, &n);
@@ -1329,8 +1270,44 @@ impl App {
     }
 
     fn sync_graph(&mut self, s: &mut SharedGraphState) {
-        if s.graph.is_some() && s.graph_revision != self.revision {
+        if s.load_revision != self.load_revision {
             self.attach(s);
+        } else if s.graph_revision != self.revision {
+            self.resync(s);
+        }
+        if !s.moves.is_empty() {
+            let moves = std::mem::take(&mut s.moves);
+            if let Some(e) = &self.engine {
+                e.place(moves);
+            }
+        }
+    }
+
+    /// Traslada una edición al layout y a las cachés sin mover nada de sitio.
+    fn resync(&mut self, s: &mut SharedGraphState) {
+        self.revision = s.graph_revision;
+        for r in &self.running {
+            r.task.cancel();
+        }
+        self.paths.clear();
+        self.flow = None;
+        self.hover = None;
+        self.mapped = None;
+        self.community_ptr = 0;
+        self.impact_key = Default::default();
+        let Some(g) = &s.graph else { return };
+        if let Some(p) = s.pending.take() {
+            self.curved = scene::curved_edges(g);
+            self.active = Default::default();
+            // Fuerza el reenvío de los radios al motor nuevo.
+            self.radii = Arc::default();
+            if let Some(e) = &mut self.engine {
+                e.set_topology(g.topo.clone(), &p, s.force, s.pinned.clone());
+                s.frames = Some(e.frames.clone());
+            }
+            self.positions = p;
+            self.position_version += 1;
+            self.seen_frame = usize::MAX;
         }
     }
 
@@ -1476,6 +1453,7 @@ impl App {
         if let Some(f) = s.findings.get_mut(i) {
             f.pinned = !f.pinned;
             s.dirty = true;
+            s.analysis_changed();
         }
     }
 
