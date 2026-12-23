@@ -6,6 +6,33 @@ use graphaxis_core::{
 };
 use graphaxis_mcp::Job;
 
+use crate::panels::status::thousands;
+
+/// «1 nodo», «1 200 nodos».
+pub fn nodes(n: usize, l: Lang) -> String {
+    let unit = if n == 1 {
+        l.t("nodo", "node")
+    } else {
+        l.t("nodos", "nodes")
+    };
+    format!("{} {unit}", thousands(n))
+}
+
+/// «1 arista», «1 200 aristas».
+pub fn edges(n: usize, l: Lang) -> String {
+    let unit = if n == 1 {
+        l.t("arista", "edge")
+    } else {
+        l.t("aristas", "edges")
+    };
+    format!("{} {unit}", thousands(n))
+}
+
+/// «3 nodos y 1 arista».
+pub fn both(n: usize, m: usize, l: Lang) -> String {
+    format!("{} {} {}", nodes(n, l), l.t("y", "and"), edges(m, l))
+}
+
 /// Nombre legible de una columna; las del usuario se muestran tal cual.
 pub fn column(name: &str, l: Lang) -> String {
     let (es, en) = match name {
@@ -33,6 +60,7 @@ pub fn column(name: &str, l: Lang) -> String {
         metric::BRIDGE => ("Puente", "Bridge"),
         metric::FLOW => ("Flujo", "Flow"),
         metric::MIN_CUT => ("Corte mínimo", "Min cut"),
+        "label" => ("Etiqueta", "Label"),
         "category" => ("Categoría", "Category"),
         "timestamp" => ("Fecha", "Timestamp"),
         _ => return name.to_owned(),

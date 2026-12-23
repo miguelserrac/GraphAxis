@@ -12,9 +12,7 @@ use crate::{
         Kind,
     },
 };
-use egui::{
-    vec2, Align, Checkbox, DragValue, Frame, Layout, Margin, RichText, ScrollArea, TextEdit, Ui,
-};
+use egui::{vec2, Align, DragValue, Frame, Layout, Margin, RichText, ScrollArea, TextEdit, Ui};
 use graphaxis_algo::{
     anomaly::CycleRank,
     community::Method,
@@ -124,10 +122,25 @@ impl App {
             };
             kv(ui, l.t("Tipo", "Type"), kind);
             kv(ui, l.t("Densidad", "Density"), &fmt_num(g.topo.density()));
+            // Se calcula aparte: recorrer un grafo grande tarda varios fotogramas.
+            let hash = g.known_hash().map(|h| h[..12].to_owned());
+            if hash.is_none() && self.hashing != s.graph_revision {
+                self.hashing = s.graph_revision;
+                let g = g.clone();
+                self.spawn("hash", move || {
+                    g.hash();
+                    None
+                });
+            }
+            kv(ui, "SHA-256", hash.as_deref().unwrap_or("…"));
             kv(
                 ui,
-                "SHA-256",
-                &g.hash().chars().take(12).collect::<String>(),
+                l.t("Campos", "Fields"),
+                &format!(
+                    "{} + {}",
+                    g.nodes.attributes().count(),
+                    g.edges.attributes().count()
+                ),
             );
         });
         if Btn::new(l.t("Importar otros datos", "Import other data"))
@@ -137,6 +150,18 @@ impl App {
             .clicked()
         {
             self.exec(s, Cmd::Import);
+        }
+        if Btn::new(l.t("Añadir datos de un archivo", "Add data from a file"))
+            .with(Icon::Merge)
+            .full()
+            .hint(l.t(
+                "Combina otro archivo con este proyecto por identificador",
+                "Merge another file into this project by identifier",
+            ))
+            .show(ui)
+            .clicked()
+        {
+            self.exec(s, Cmd::Combine);
         }
 
         section(ui, l.t("Apariencia", "Appearance"));
@@ -262,7 +287,7 @@ impl App {
                         theme::mono(10.0),
                         t.text,
                     );
-                    let hint = format!("{} {}", thousands(i.size), l.t("nodos", "nodes"));
+                    let hint = names::nodes(i.size, l);
                     if resp.on_hover_text(hint).clicked() {
                         if on {
                             f.communities.retain(|&x| x != i.id);
@@ -613,9 +638,81 @@ impl App {
         true
     }
 
+    /// Aviso de resultados anteriores al último cambio de datos.
+    pub fn stale_card(&mut self, ui: &mut Ui, s: &mut SharedGraphState) {
+        if s.stale.is_empty() {
+            return;
+        }
+        let l = self.lang();
+        let t = Tokens::of(ui);
+        ui.add_space(6.0);
+        card(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.label(
+                RichText::new(l.t("Resultados desactualizados", "Outdated results"))
+                    .font(theme::strong(12.5))
+                    .color(t.warn_text()),
+            );
+            let mut names: Vec<String> = s
+                .stale
+                .metrics
+                .iter()
+                .map(|m| names::column(m, l))
+                .collect();
+            names.extend(
+                s.stale
+                    .findings
+                    .iter()
+                    .map(|k| graphaxis_algo::report::finding_name(*k, l).to_owned()),
+            );
+            if s.stale.curves {
+                names.push(l.t("Resiliencia", "Resilience").into());
+            }
+            let all = names.join(", ");
+            let short = match names.len() {
+                0..=4 => all.clone(),
+                n => format!("{}… (+{})", names[..4].join(", "), n - 4),
+            };
+            ui.add(egui::Label::new(RichText::new(short).size(11.0).color(t.text2)).wrap())
+                .on_hover_text(all);
+            if self.recalculating() {
+                ui.label(
+                    RichText::new(l.t("Recalculando…", "Recalculating…"))
+                        .size(11.0)
+                        .color(t.text2),
+                );
+                return;
+            }
+            ui.horizontal(|ui| {
+                let hint = l.t(
+                    "Repite los análisis con los datos actuales",
+                    "Repeat the analyses with the current data",
+                );
+                if Btn::new(l.t("Recalcular", "Recalculate"))
+                    .with(Icon::Refresh)
+                    .hint(hint)
+                    .show(ui)
+                    .clicked()
+                {
+                    self.later(Cmd::Recalculate);
+                }
+                let hint = l.t("Elimina estos resultados", "Remove these results");
+                if Btn::new(l.t("Quitar", "Remove"))
+                    .kind(Kind::Ghost)
+                    .hint(hint)
+                    .show(ui)
+                    .clicked()
+                {
+                    self.later(Cmd::DropStale);
+                }
+            });
+        });
+    }
+
     fn algorithms_tab(&mut self, ui: &mut Ui, s: &mut SharedGraphState) {
         let l = self.lang();
         let t = Tokens::of(ui);
+        self.stale_card(ui, s);
         section(ui, l.t("Centralidad", "Centrality"));
         let pivots = self.forms.pivots;
         let jobs = [
@@ -889,6 +986,7 @@ impl App {
     fn audit_tab(&mut self, ui: &mut Ui, s: &mut SharedGraphState) {
         let l = self.lang();
         let t = Tokens::of(ui);
+        self.stale_card(ui, s);
         section(ui, l.t("Ciclos sospechosos", "Suspicious cycles"));
         card(ui, |ui| {
             field(ui, l.t("Longitud máx.", "Max length"), |ui| {
@@ -1027,10 +1125,7 @@ impl App {
                 let mut on = self.forms.curve.strategies.contains(&k);
                 ui.horizontal(|ui| {
                     swatch(ui, color(strategy_color(k)));
-                    if ui
-                        .add(Checkbox::new(&mut on, strategy_name(k, l)))
-                        .changed()
-                    {
+                    if widgets::check(ui, &mut on, strategy_name(k, l)).changed() {
                         self.forms.curve.strategies = Strategy::ALL
                             .into_iter()
                             .filter(|x| {

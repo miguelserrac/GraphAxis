@@ -9,8 +9,8 @@ use crate::{
     widgets::{self, elide, gradient, Btn, Kind},
 };
 use egui::{
-    pos2, vec2, Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Layout, Modifiers,
-    PointerButton, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, UiBuilder,
+    pos2, vec2, Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Layout, Pos2, Rect,
+    RichText, Sense, Stroke, StrokeKind, Ui, UiBuilder,
 };
 use graphaxis_algo::report::fmt_num;
 use graphaxis_core::{datetime, demos::Demo};
@@ -83,143 +83,15 @@ impl App {
         self.labels(ui, s, rect);
         self.show_legend(ui, s, rect);
         self.hud(ui, s, rect);
+        self.toolbar(ui, s, rect);
+        self.empty_hint(ui, s, rect);
+        self.naming_field(ui, s, rect);
         self.notices(ui, s, rect);
     }
 
-    /// Punto de pantalla relativo al centro del lienzo.
-    fn local(rect: Rect, p: Pos2) -> [f32; 2] {
-        let d = p - rect.center();
-        [d.x, d.y]
-    }
-
-    fn screen(&self, rect: Rect, u: u32) -> Pos2 {
+    pub fn screen(&self, rect: Rect, u: u32) -> Pos2 {
         let p = self.camera.to_screen(self.positions[u as usize]);
         rect.center() + vec2(p[0], p[1])
-    }
-
-    fn interact(&mut self, ui: &mut Ui, s: &mut SharedGraphState, rect: Rect) {
-        let id = ui.scope_id().with("canvas");
-        let r = ui.interact(rect, id, Sense::click_and_drag());
-        let (mods, scroll, pinch) =
-            ui.input(|i| (i.modifiers, i.smooth_scroll_delta(), i.zoom_delta()));
-        let origin = egui::Id::unique("graphaxis-box");
-        if r.drag_started_by(PointerButton::Primary) && mods.shift {
-            if let Some(p) = ui.input(|i| i.pointer.press_origin()) {
-                ui.data_mut(|d| d.insert_temp(origin, p));
-            }
-        }
-        let start: Option<Pos2> = ui.data(|d| d.get_temp(origin));
-        if let (Some(a), Some(b)) = (start, r.interact_pointer_pos()) {
-            let area = Rect::from_two_pos(a, b).intersect(rect);
-            let t = Tokens::of(ui);
-            ui.painter().rect(
-                area,
-                2.0,
-                t.accent.gamma_multiply(0.12),
-                Stroke::new(1.0, t.accent),
-                StrokeKind::Inside,
-            );
-            if r.drag_stopped() {
-                ui.data_mut(|d| d.remove::<Pos2>(origin));
-                self.refresh_grid();
-                let lo = self.camera.to_world(Self::local(rect, area.min));
-                let hi = self.camera.to_world(Self::local(rect, area.max));
-                let mut hit = self.grid.in_rect(&self.positions, lo, hi);
-                if mods.command {
-                    hit.extend(&s.selection);
-                }
-                hit.sort_unstable();
-                hit.dedup();
-                s.selection = hit;
-                s.selected_edge = None;
-                s.version += 1;
-            }
-        } else {
-            if start.is_some() && !ui.input(|i| i.pointer.any_down()) {
-                ui.data_mut(|d| d.remove::<Pos2>(origin));
-            }
-            if r.dragged_by(PointerButton::Primary) || r.dragged_by(PointerButton::Middle) {
-                let d = r.drag_delta();
-                if d != egui::Vec2::ZERO {
-                    self.camera.pan([d.x, d.y]);
-                    self.auto_fit = false;
-                }
-                ui.set_cursor_icon(CursorIcon::Grabbing);
-            }
-        }
-        self.hover = None;
-        let Some(p) = r.hover_pos() else { return };
-        let local = Self::local(rect, p);
-        let factor = pinch * (scroll.y * 0.0035).exp();
-        if (factor - 1.0).abs() > 1e-4 && !mods.shift {
-            self.camera.zoom_at(local, factor);
-            self.auto_fit = false;
-            ui.ctx().request_repaint();
-        }
-        if r.dragged() {
-            return;
-        }
-        self.refresh_grid();
-        let w = self.camera.to_world(local);
-        self.hover = self
-            .grid
-            .pick(&self.positions, &self.radii, w, self.camera.zoom, 4.0);
-        if self.hover.is_some() {
-            ui.set_cursor_icon(CursorIcon::PointingHand);
-        }
-        if r.double_clicked() {
-            if let Some(u) = self.hover {
-                self.exec(s, Cmd::Go(u));
-            }
-        } else if r.clicked() {
-            let add = mods.matches_logically(Modifiers::SHIFT) || mods.command;
-            if self.hover.is_none() && !add && !s.focus.is_empty() {
-                self.exec(s, Cmd::Escape);
-            }
-            self.select(s, self.hover, add);
-        } else if r.secondary_clicked() && self.hover.is_some_and(|u| !s.selection.contains(&u)) {
-            self.select(s, self.hover, false);
-        }
-        if s.selection.is_empty() {
-            return;
-        }
-        let l = self.lang();
-        r.context_menu(|ui| {
-            ui.set_min_width(210.0);
-            let dropped = s.selection.iter().all(|&u| s.masks.dropped_nodes.get(u));
-            let items = [
-                (
-                    l.t(
-                        "Aislar vecinos directos (r = 1)",
-                        "Isolate direct neighbours (r = 1)",
-                    ),
-                    Cmd::Ego(1),
-                ),
-                (
-                    l.t(
-                        "Aislar red a 2 saltos (r = 2)",
-                        "Isolate 2-hop network (r = 2)",
-                    ),
-                    Cmd::Ego(2),
-                ),
-                (l.t("Fijar como origen", "Set as source"), Cmd::SetSource),
-                (l.t("Fijar como destino", "Set as target"), Cmd::SetTarget),
-                (
-                    if dropped {
-                        l.t("Restaurar nodo", "Restore node")
-                    } else {
-                        l.t("Simular caída", "Simulate removal")
-                    },
-                    Cmd::Simulate,
-                ),
-            ];
-            for (label, cmd) in items {
-                if ui.button(label).clicked() {
-                    self.exec(s, cmd);
-                    ui.close();
-                }
-            }
-        });
     }
 
     /// Etiquetas de los nodos relevantes, sin solaparse entre sí.
@@ -253,7 +125,9 @@ impl App {
             };
             let fg = t.text;
             let galley = elide(ui, g.label(u), font, fg, 170.0);
-            let at = pos2(c.x - galley.size().x / 2.0, c.y + radius + 3.0);
+            // El nombre de lo seleccionado se aparta del halo.
+            let gap = if strong { 8.0 } else { 3.0 };
+            let at = pos2(c.x - galley.size().x / 2.0, c.y + radius + gap);
             let area = Rect::from_min_size(at, galley.size()).expand2(vec2(5.0, 2.0));
             if boxes.iter().any(|b| b.intersects(area)) && Some(u) != self.hover {
                 return false;
@@ -400,7 +274,7 @@ impl App {
     }
 
     /// Superficie flotante que impide que el lienzo reciba el ratón.
-    fn floating<R>(ui: &mut Ui, area: Rect, id: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    pub fn floating<R>(ui: &mut Ui, area: Rect, id: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
         let t = Tokens::of(ui);
         ui.interact(area, ui.scope_id().with(id), Sense::click_and_drag());
         ui.painter().rect(
@@ -661,7 +535,13 @@ impl App {
         let l = self.lang();
         let mut undo = false;
         let mut close = None;
-        let mut y = rect.top() + 26.0;
+        // Por debajo de la barra de edición y de la indicación de elegir nodo.
+        let mut y = rect.top()
+            + match (&s.graph, &self.editing.aim) {
+                (None, _) => 26.0,
+                (_, None) => 70.0,
+                _ => 104.0,
+            };
         for (i, n) in self.notices.iter().enumerate() {
             let g = elide(
                 ui,
@@ -670,7 +550,7 @@ impl App {
                 t.text,
                 (rect.width() - 190.0).max(80.0),
             );
-            let extra = if n.mcp { 152.0 } else { 58.0 };
+            let extra = if n.undo { 172.0 } else { 58.0 };
             let area =
                 Rect::from_center_size(pos2(rect.center().x, y), vec2(g.size().x + extra, 32.0));
             Self::floating(ui, area, &format!("notice{i}"), |ui| {
@@ -687,7 +567,7 @@ impl App {
                 ui.painter()
                     .galley(r.min + vec2(2.0, 0.0), g.clone(), t.text);
                 resp.on_hover_text(&n.text);
-                if n.mcp && s.history.can_undo() {
+                if n.undo && s.history.can_undo() {
                     undo |= Btn::new(l.t("Deshacer", "Undo"))
                         .with(Icon::Undo)
                         .kind(Kind::Ghost)
@@ -707,8 +587,8 @@ impl App {
             y += 38.0;
         }
         if undo {
-            self.exec(s, Cmd::Undo);
-            self.notices.retain(|n| !n.mcp);
+            self.exec(s, Cmd::Undo(1));
+            self.notices.retain(|n| !n.undo);
         } else if let Some(i) = close {
             self.notices.remove(i);
         }
@@ -731,19 +611,27 @@ impl App {
         ui.label(RichText::new("GraphAxis").font(theme::strong(24.0)));
         ui.label(
             RichText::new(l.t(
-                "Importa tus datos o arrastra un archivo aquí",
-                "Import your data or drop a file here",
+                "Crea un proyecto, importa tus datos o arrastra un archivo aquí",
+                "Create a project, import your data or drop a file here",
             ))
             .color(t.text2),
         );
         ui.add_space(10.0);
         ui.allocate_ui_with_layout(
-            vec2(250.0, 32.0),
+            vec2(364.0, 32.0),
             Layout::left_to_right(Align::Center),
             |ui| {
+                if Btn::new(l.t("Nuevo", "New"))
+                    .with(Icon::New)
+                    .kind(Kind::Primary)
+                    .height(32.0)
+                    .show(ui)
+                    .clicked()
+                {
+                    self.exec(s, Cmd::New);
+                }
                 if Btn::new(l.t("Importar datos", "Import data"))
                     .with(Icon::Import)
-                    .kind(Kind::Primary)
                     .height(32.0)
                     .show(ui)
                     .clicked()

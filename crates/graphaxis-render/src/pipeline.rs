@@ -39,7 +39,7 @@ pub struct FrameParams {
 
 /// Zoom mínimo (puntos por unidad) a partir del cual se dibujan flechas.
 pub const ARROW_ZOOM: f32 = 0.45;
-const CURVE_VERTICES: u32 = 22;
+const CURVE_VERTICES: u32 = 50;
 
 /// Buffer que solo crece y se reutiliza entre subidas.
 struct Growable {

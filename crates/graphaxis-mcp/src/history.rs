@@ -751,6 +751,7 @@ fn place_new(
             .map(|x| x.0)
             .collect::<Vec<_>>()
     };
+    let roomy = todo.len() * n < 200_000;
     let mut queue: VecDeque<u32> = todo
         .iter()
         .copied()
@@ -786,9 +787,32 @@ fn place_new(
             around.iter().map(|p| p[1]).sum::<f32>() / q,
         ];
         // El ángulo áureo evita que varios nodos nuevos caigan en el mismo sitio.
-        let a = turn as f32 * 2.399_963;
-        let r = if around.len() > 1 { 14.0 } else { 42.0 };
-        pos[u as usize] = [mid[0] + r * a.cos(), mid[1] + r * a.sin()];
+        let ring = |i: u32, r: f32| {
+            let a = i as f32 * 2.399_963;
+            [mid[0] + r * a.cos(), mid[1] + r * a.sin()]
+        };
+        pos[u as usize] = if roomy {
+            // Con pocos nodos se busca un hueco para no tapar a nadie.
+            let clear = |p: [f32; 2]| {
+                let d = |q: &[f32; 2]| (q[0] - p[0]).hypot(q[1] - p[1]);
+                let others = pos.iter().filter(|q| known(q));
+                others.map(d).fold(f32::INFINITY, f32::min)
+            };
+            let tries = (0..12u32).map(|i| ring(turn + i, 42.0 + 1.5 * i as f32));
+            let mut best = (f32::NEG_INFINITY, mid);
+            for p in tries {
+                let c = clear(p);
+                if c > best.0 {
+                    best = (c, p);
+                }
+                if c >= 45.0 {
+                    break;
+                }
+            }
+            best.1
+        } else {
+            ring(turn, if around.len() > 1 { 14.0 } else { 42.0 })
+        };
         turn += 1;
         queue.extend(near(u).into_iter().filter(|&v| !known(&pos[v as usize])));
     }

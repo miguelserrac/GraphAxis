@@ -1,8 +1,11 @@
 //! Estado de la aplicación, tareas en segundo plano y bucle de fotogramas.
 
 use crate::{
+    build::CombineDraft,
     dialogs::{Dialog, ImportDraft},
+    edit::{Autosave, Recalc, Role},
     export::Format,
+    interact::{Editing, Tool},
     names,
     palette::PaletteState,
     panels::{drawer::TableState, left::LeftTab},
@@ -22,17 +25,19 @@ use graphaxis_algo::{
 };
 use graphaxis_core::{
     demos::Demo,
+    edit::On,
     io::{self, Imported, Mapping, RawTable},
     project::{load_source, Loaded, Project, Source},
+    sheet::Field,
     view::{metric, AttrFilter, CameraBookmark, Finding, FindingKind, Lang, LayoutKind, Palette},
-    BitSet, ColumnData, Graph,
+    BitSet, ColumnData, Graph, Value,
 };
 use graphaxis_layout::{
     force::{initial_positions, ForceKind},
     structural, LayoutEngine,
 };
 use graphaxis_mcp::{
-    jobs, Hub, Job, JobInput, JobOutput, McpConfig, McpServer, Shared, SharedGraphState,
+    jobs, recovery, Hub, Job, JobInput, JobOutput, McpConfig, McpServer, Shared, SharedGraphState,
     VisualCommand,
 };
 use graphaxis_render::{camera, Camera, GraphRenderer, Scene, SpatialGrid};
@@ -46,15 +51,19 @@ use std::{
 /// Orden ejecutable desde menús, atajos o la paleta.
 #[derive(Clone, Debug)]
 pub enum Cmd {
+    New,
     Import,
+    /// Combina otro archivo con el grafo actual.
+    Combine,
     Open,
     OpenPath(PathBuf),
     Save,
     SaveAs,
     Export,
     Demo(Demo),
-    Undo,
-    Redo,
+    /// Número de pasos.
+    Undo(usize),
+    Redo(usize),
     Fit,
     TogglePhysics,
     Escape,
@@ -78,11 +87,47 @@ pub enum Cmd {
     Go(u32),
     SetSource,
     SetTarget,
+    // Edición del grafo.
+    Tool(Tool),
+    Quick,
+    Generate,
+    /// Crea un proyecto con la selección.
+    Extract,
+    Edit,
+    Delete,
+    Duplicate,
+    Copy,
+    /// Pega en un punto del lienzo.
+    Paste([f32; 2]),
+    SelectAll,
+    NodeAt([f32; 2]),
+    NewEdge,
+    /// Pide el nodo con el que conectar o fusionar.
+    Connect(u32),
+    MergeWith(u32),
+    Merge(u32, Vec<u32>),
+    Reverse,
+    Directed(bool),
+    TogglePin,
+    DropEdge(u32),
+    AddRow,
+    Set(On, Vec<u32>, Field, Value),
+    PasteCells(On, Vec<u32>, Vec<Field>, String),
+    /// Crea una columna o edita la indicada.
+    Column(On, Option<String>),
+    RemoveColumn(On, String),
+    Role(Role, Option<String>),
+    /// Repite los análisis desactualizados o los retira.
+    Recalculate,
+    DropStale,
+    Recoveries,
+    Recover(recovery::Copy),
 }
 
 /// Qué hacer con el archivo elegido en un diálogo del sistema.
 pub enum Pick {
     Import,
+    Combine,
     NodeTable,
     Open,
     SaveAs,
@@ -96,6 +141,10 @@ pub enum Event {
     NodeTable(PathBuf, RawTable),
     GraphReady(Box<Graph>, Source, Mapping),
     ProjectReady(Box<Loaded>, PathBuf),
+    /// Grafo que se va a combinar con el actual y su nombre.
+    CombineReady(Box<Graph>, String),
+    Recovered(Box<Loaded>, recovery::Copy),
+    Autosaved(Option<graphaxis_core::Error>),
     Saved(PathBuf, u64),
     Exported(PathBuf),
     LayoutReady(u64, Vec<[f32; 2]>),
@@ -114,6 +163,8 @@ pub struct Notice {
     pub text: String,
     pub at: Instant,
     pub mcp: bool,
+    /// Ofrece deshacer el cambio del que informa.
+    pub undo: bool,
     pub error: bool,
 }
 
@@ -203,7 +254,7 @@ pub struct App {
     mapped: Option<Mapped>,
     pub radii: Arc<Vec<f32>>,
     pub ranking: Vec<u32>,
-    pub curved: BitSet,
+    pub bends: Vec<i8>,
     pub camera: Camera,
     /// La cámara sigue al layout hasta que el usuario la mueve.
     pub auto_fit: bool,
@@ -224,6 +275,18 @@ pub struct App {
     pub flow: Option<(f64, usize)>,
     pub notices: Vec<Notice>,
     pub forms: Forms,
+    pub editing: Editing,
+    /// Órdenes aplazadas al final del fotograma.
+    pub queue: Vec<Cmd>,
+    /// Cursor sobre el lienzo, en coordenadas del grafo.
+    pub pointer: Option<[f32; 2]>,
+    pub paste_at: Option<[f32; 2]>,
+    pub recalc: Recalc,
+    /// Revisión cuyo SHA-256 ya se está calculando.
+    pub hashing: u64,
+    pub autosave: Autosave,
+    /// Valores usados en columnas de texto con pocos distintos.
+    pub options: HashMap<usize, Arc<Vec<String>>>,
 
     pub dialog: Option<Dialog>,
     pub palette: PaletteState,
@@ -321,7 +384,7 @@ impl App {
             mapped: None,
             radii: Arc::default(),
             ranking: Vec::new(),
-            curved: BitSet::default(),
+            bends: Vec::new(),
             camera: Camera::default(),
             auto_fit: true,
             canvas: [800.0, 600.0],
@@ -339,6 +402,14 @@ impl App {
             flow: None,
             notices: Vec::new(),
             forms: Forms::default(),
+            editing: Editing::default(),
+            queue: Vec::new(),
+            pointer: None,
+            paste_at: None,
+            recalc: Recalc::default(),
+            hashing: u64::MAX,
+            autosave: Autosave::new(),
+            options: HashMap::new(),
             dialog: None,
             palette: PaletteState::default(),
             left_tab: LeftTab::Data,
@@ -356,8 +427,13 @@ impl App {
         app.apply_theme();
         app.ctx.set_zoom_factor(app.settings.scale);
         app.restart_server();
+        // Solo se ofrecen al arrancar las copias de cierres inesperados.
+        let copies = recovery::list();
+        if copies.iter().any(|c| !c.info.discarded) {
+            app.dialog = Some(Dialog::Recover(copies));
+        }
         if let Some(p) = open {
-            app.open_path(&p);
+            app.open_path(&p, false);
         }
         Ok(app)
     }
@@ -407,6 +483,14 @@ impl App {
         self.push_notice(text.into(), false, false);
     }
 
+    /// Aviso de un cambio en los datos, con botón para deshacerlo.
+    pub fn notify_undo(&mut self, text: impl Into<String>) {
+        self.push_notice(text.into(), false, false);
+        if let Some(n) = self.notices.last_mut() {
+            n.undo = true;
+        }
+    }
+
     pub fn error(&mut self, text: impl Into<String>) {
         self.push_notice(text.into(), false, true);
     }
@@ -417,6 +501,7 @@ impl App {
             text,
             at: Instant::now(),
             mcp,
+            undo: mcp,
             error,
         });
         if self.notices.len() > 3 {
@@ -487,10 +572,12 @@ impl App {
         r: Result<Box<JobOutput>, AlgoError>,
     ) {
         self.running.retain(|r| r.key != key);
+        let quiet = self.recalc.quiet.remove(key);
         let l = self.lang();
         let out = match r {
             Ok(o) => o,
             Err(AlgoError::Cancelled) => {
+                self.recalc.queue.clear();
                 self.notify(l.t("Cálculo cancelado", "Calculation cancelled"));
                 return;
             }
@@ -503,6 +590,10 @@ impl App {
             return;
         }
         self.done.insert(key, out.millis);
+        // Un recálculo no cambia el aspecto ni la selección.
+        if quiet {
+            return;
+        }
         let name = names::job(&job, l);
         let size_by = |s: &mut SharedGraphState, c: &str| {
             s.checkpoint("Tamaño por métrica", "Size by metric");
@@ -622,8 +713,10 @@ impl App {
             .enumerate()
             .filter(|(u, _)| s.masks.is_node_visible(*u as u32))
             .map(|(_, p)| *p);
+        // Unos pocos nodos no deben llenar la pantalla.
+        let max = if self.positions.len() < 8 { 2.0 } else { 4.0 };
         if let Some(b) = camera::bounds(p) {
-            self.frame_bounds(s, b, 1.0, 4.0);
+            self.frame_bounds(s, b, 1.0, max);
         }
     }
 
@@ -791,7 +884,7 @@ impl App {
     }
 
     /// Conecta layout, cámara y escena con el grafo recién cargado.
-    fn attach(&mut self, s: &mut SharedGraphState) {
+    pub fn attach(&mut self, s: &mut SharedGraphState) {
         self.revision = s.graph_revision;
         self.load_revision = s.load_revision;
         s.pending = None;
@@ -806,13 +899,18 @@ impl App {
         self.active = Default::default();
         self.community_ptr = 0;
         self.impact_key = Default::default();
+        let tab = self.table.tab;
         self.table = TableState::default();
+        self.table.tab = tab;
+        self.editing.forget();
+        self.options.clear();
+        self.recalc = Recalc::default();
         self.new_filter = None;
         self.forms.radial_metric = metric::DEGREE.into();
         self.engine = None;
         self.seen_frame = usize::MAX;
         let Some(g) = &s.graph else { return };
-        self.curved = scene::curved_edges(g);
+        self.bends = scene::bends(g);
         let (pos, given) = match &g.positions {
             Some(p) => (p.to_vec(), true),
             None => (initial_positions(g.node_count(), s.seed), false),
@@ -835,7 +933,8 @@ impl App {
         }
     }
 
-    pub fn open_path(&mut self, p: &Path) {
+    /// Lee un archivo. Con `combine`, sus datos se añaden al proyecto actual.
+    pub fn open_path(&mut self, p: &Path, combine: bool) {
         let l = self.lang();
         let path = p.to_owned();
         let is_project = p
@@ -844,6 +943,11 @@ impl App {
         self.spawn("open", move || {
             if is_project {
                 return Some(match Project::load(&path) {
+                    Ok(p) if combine => {
+                        let mut g = p.graph;
+                        g.positions = p.positions.map(Arc::new).or(g.positions);
+                        Event::CombineReady(Box::new(g), p.project.name)
+                    }
                     Ok(p) => Event::ProjectReady(Box::new(p), path),
                     Err(e) => Event::Failed("open", e.text(l)),
                 });
@@ -854,13 +958,17 @@ impl App {
                 query: None,
             };
             Some(match io::open(&path) {
+                Ok(Imported::Graph(g)) if combine => {
+                    let name = path.file_name().unwrap_or_default();
+                    Event::CombineReady(g, name.to_string_lossy().into_owned())
+                }
                 Ok(Imported::Graph(g)) => Event::GraphReady(g, source, Mapping::default()),
-                Ok(Imported::Tables { edges, nodes }) => {
-                    Event::Tables(Box::new(ImportDraft::new(path, edges, nodes)))
-                }
-                Ok(Imported::Database { tables }) => {
-                    Event::Tables(Box::new(ImportDraft::database(path, tables)))
-                }
+                Ok(Imported::Tables { edges, nodes }) => Event::Tables(Box::new(
+                    ImportDraft::new(path, edges, nodes).combined(combine),
+                )),
+                Ok(Imported::Database { tables }) => Event::Tables(Box::new(
+                    ImportDraft::database(path, tables).combined(combine),
+                )),
                 Err(e) => Event::Failed("open", e.text(l)),
             })
         });
@@ -914,7 +1022,7 @@ impl App {
             let d = rfd::FileDialog::new();
             let project = l.t("Proyecto GraphAxis", "GraphAxis project");
             let path = match &what {
-                Pick::Import | Pick::NodeTable => d
+                Pick::Import | Pick::Combine | Pick::NodeTable => d
                     .add_filter(l.t("Datos de grafo", "Graph data"), io::IMPORT_EXTENSIONS)
                     .pick_file(),
                 Pick::Open => d.add_filter(project, &["graphaxis"]).pick_file(),
@@ -936,7 +1044,8 @@ impl App {
     fn on_event(&mut self, s: &mut SharedGraphState, e: Event) {
         let l = self.lang();
         match e {
-            Event::Picked(Pick::Import | Pick::Open, p) => self.open_path(&p),
+            Event::Picked(Pick::Import | Pick::Open, p) => self.open_path(&p, false),
+            Event::Picked(Pick::Combine, p) => self.open_path(&p, true),
             Event::Picked(Pick::NodeTable, p) => self.spawn("open", move || {
                 Some(match io::read_table(&p) {
                     Ok(t) => Event::NodeTable(p, t),
@@ -958,6 +1067,17 @@ impl App {
                 self.load_graph(s, *g, source, mapping);
             }
             Event::ProjectReady(p, path) => self.load_project(s, *p, path),
+            Event::CombineReady(g, name) => {
+                if s.graph.is_some() {
+                    self.dialog = Some(Dialog::Combine(Box::new(CombineDraft::new(*g, name))));
+                }
+            }
+            Event::Recovered(p, copy) => {
+                s.open(*p);
+                self.attach(s);
+                self.on_recovered(s, copy);
+            }
+            Event::Autosaved(e) => self.on_autosaved(s, e),
             Event::Saved(p, version) => {
                 // Lo modificado mientras se guardaba sigue pendiente.
                 if s.version == version {
@@ -987,6 +1107,7 @@ impl App {
             Event::Job(key, job, r) => self.finish_job(s, key, job, r),
             Event::Failed(key, msg) => {
                 self.running.retain(|r| r.key != key);
+                self.recalc.quiet.remove(key);
                 if let Some(Dialog::Import(d)) = &mut self.dialog {
                     d.busy = false;
                     d.error = Some(msg);
@@ -999,10 +1120,12 @@ impl App {
 
     /// Continúa la acción aplazada por cambios sin guardar.
     pub fn resume(&mut self, s: &mut SharedGraphState, p: Pending) {
-        s.dirty = false;
         match p {
-            Pending::Cmd(c) => self.exec(s, c),
+            // El trabajo sigue pendiente hasta que algo lo sustituya: el diálogo
+            // de archivo aún se puede cancelar.
+            Pending::Cmd(c) => self.exec_now(s, c),
             Pending::Quit => {
+                s.dirty = false;
                 self.quitting = true;
                 self.ctx.send_viewport_cmd(ViewportCommand::Close);
             }
@@ -1018,15 +1141,29 @@ impl App {
 
     pub fn exec(&mut self, s: &mut SharedGraphState, c: Cmd) {
         // Sustituir el grafo descarta el trabajo: se pide confirmación.
-        if s.dirty && matches!(c, Cmd::Import | Cmd::Open | Cmd::OpenPath(_) | Cmd::Demo(_)) {
+        let replaces = matches!(
+            c,
+            Cmd::New
+                | Cmd::Import
+                | Cmd::Open
+                | Cmd::OpenPath(_)
+                | Cmd::Demo(_)
+                | Cmd::Extract
+                | Cmd::Recover(_)
+        );
+        if s.dirty && replaces {
             self.dialog = Some(Dialog::Unsaved(Pending::Cmd(c), false));
             return;
         }
+        self.exec_now(s, c);
+    }
+
+    fn exec_now(&mut self, s: &mut SharedGraphState, c: Cmd) {
         let has_graph = s.graph.is_some();
         match c {
             Cmd::Import => self.pick(Pick::Import, ""),
             Cmd::Open => self.pick(Pick::Open, ""),
-            Cmd::OpenPath(p) => self.open_path(&p),
+            Cmd::OpenPath(p) => self.open_path(&p, false),
             Cmd::Demo(d) => {
                 let source = Source::Demo {
                     demo: d.key().into(),
@@ -1039,14 +1176,20 @@ impl App {
                     ))
                 });
             }
-            Cmd::Undo => match s.undo() {
-                Some(_) => {}
-                None => self.notify(self.t("Nada que deshacer", "Nothing to undo")),
-            },
-            Cmd::Redo => match s.redo() {
-                Some(_) => {}
-                None => self.notify(self.t("Nada que rehacer", "Nothing to redo")),
-            },
+            Cmd::Undo(n) => {
+                if !s.history.can_undo() {
+                    self.notify(self.t("Nada que deshacer", "Nothing to undo"));
+                }
+                (0..n).for_each(|_| drop(s.undo()));
+                self.refresh(s);
+            }
+            Cmd::Redo(n) => {
+                if !s.history.can_redo() {
+                    self.notify(self.t("Nada que rehacer", "Nothing to redo"));
+                }
+                (0..n).for_each(|_| drop(s.redo()));
+                self.refresh(s);
+            }
             Cmd::ToggleTheme => {
                 self.settings.dark = !self.settings.dark;
                 self.apply_theme();
@@ -1060,12 +1203,19 @@ impl App {
             Cmd::Palette => self.palette.toggle(),
             Cmd::ToggleInspector => self.settings.inspector_open ^= true,
             Cmd::ToggleDrawer => self.settings.drawer_open ^= true,
+            Cmd::New
+            | Cmd::Quick
+            | Cmd::Recoveries
+            | Cmd::Recover(_)
+            | Cmd::Paste(_)
+            | Cmd::Tool(_) => self.exec_edit(s, c),
             // El resto necesita un grafo abierto.
             _ if !has_graph => self.error(self.t(
                 "Abre o importa un grafo primero",
                 "Open or import a graph first",
             )),
             Cmd::Save => self.save(s),
+            Cmd::Combine => self.pick(Pick::Combine, ""),
             Cmd::SaveAs => self.pick(Pick::SaveAs, &file_name(&s.name)),
             Cmd::Export => self.dialog = Some(Dialog::Export(Format::Png, 2)),
             Cmd::Fit => {
@@ -1084,6 +1234,7 @@ impl App {
                     }
                 }
             }
+            Cmd::Escape if self.editing.cancel() || self.table.cancel() => {}
             Cmd::Escape => {
                 if !s.focus.is_empty() || !s.selection.is_empty() || s.selected_edge.is_some() {
                     if !s.focus.is_empty() {
@@ -1134,6 +1285,7 @@ impl App {
             }
             Cmd::SetSource => s.terminals.0 = s.selection.first().copied().or(s.terminals.0),
             Cmd::SetTarget => s.terminals.1 = s.selection.first().copied().or(s.terminals.1),
+            c => self.exec_edit(s, c),
         }
     }
 
@@ -1142,7 +1294,8 @@ impl App {
         let c = Modifiers::COMMAND;
         let table = [
             (c | Modifiers::SHIFT, Key::S, Cmd::SaveAs),
-            (c | Modifiers::SHIFT, Key::Z, Cmd::Redo),
+            (c | Modifiers::SHIFT, Key::Z, Cmd::Redo(1)),
+            (c, Key::N, Cmd::New),
             (c, Key::S, Cmd::Save),
             (c, Key::O, Cmd::Open),
             (c, Key::I, Cmd::Import),
@@ -1156,22 +1309,48 @@ impl App {
             }
         }
         // Mientras se escribe, estas teclas pertenecen al campo de texto.
-        if modal || self.palette.open || ctx.text_edit_focused() {
+        // Con un menú abierto, `Esc` solo cierra el menú.
+        let busy = modal || self.palette.open || egui::Popup::is_any_open(&ctx);
+        if busy || ctx.text_edit_focused() {
             return;
         }
         let plain = [
-            (c, Key::Z, Cmd::Undo),
-            (c, Key::Y, Cmd::Redo),
+            (c, Key::Z, Cmd::Undo(1)),
+            (c, Key::Y, Cmd::Redo(1)),
+            (c, Key::A, Cmd::SelectAll),
+            (c, Key::D, Cmd::Duplicate),
+            (Modifiers::NONE, Key::V, Cmd::Tool(Tool::Select)),
+            (Modifiers::NONE, Key::N, Cmd::Tool(Tool::Node)),
+            (Modifiers::NONE, Key::E, Cmd::Tool(Tool::Edge)),
+            (Modifiers::NONE, Key::T, Cmd::Quick),
+            (Modifiers::NONE, Key::Delete, Cmd::Delete),
+            (Modifiers::NONE, Key::Backspace, Cmd::Delete),
             (Modifiers::NONE, Key::Space, Cmd::TogglePhysics),
             (Modifiers::NONE, Key::F, Cmd::Fit),
             (Modifiers::NONE, Key::Escape, Cmd::Escape),
         ];
         for (m, k, cmd) in plain {
             if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(m, k)))
-                && (s.graph.is_some()
-                    || !matches!(cmd, Cmd::TogglePhysics | Cmd::Fit | Cmd::Escape))
+                && (s.graph.is_some() || matches!(cmd, Cmd::Quick))
             {
                 self.exec(s, cmd);
+            }
+        }
+        let clipboard: Vec<egui::Event> = ctx.input(|i| {
+            let mine = |e: &&egui::Event| {
+                matches!(
+                    e,
+                    egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_)
+                )
+            };
+            i.events.iter().filter(mine).cloned().collect()
+        });
+        for e in clipboard {
+            match e {
+                egui::Event::Paste(t) => self.on_paste(s, t),
+                egui::Event::Copy => self.on_copy(s, false),
+                egui::Event::Cut => self.on_copy(s, true),
+                _ => {}
             }
         }
     }
@@ -1223,6 +1402,8 @@ impl App {
                 s.apply_timeline();
             }
         }
+        self.next_recalc(s);
+        self.autosave(s);
         self.read_positions();
         self.sync_derived(s);
         if self.auto_fit && self.position_moving() {
@@ -1269,6 +1450,13 @@ impl App {
         format!("{}{} — GraphAxis", s.name, if s.dirty { "*" } else { "" })
     }
 
+    /// Pone al día layout, posiciones y escena tras cambiar los datos a mitad
+    /// de un fotograma.
+    pub fn refresh(&mut self, s: &mut SharedGraphState) {
+        self.sync_graph(s);
+        self.sync_derived(s);
+    }
+
     fn sync_graph(&mut self, s: &mut SharedGraphState) {
         if s.load_revision != self.load_revision {
             self.attach(s);
@@ -1293,11 +1481,13 @@ impl App {
         self.flow = None;
         self.hover = None;
         self.mapped = None;
+        self.editing.forget();
+        self.options.clear();
         self.community_ptr = 0;
         self.impact_key = Default::default();
         let Some(g) = &s.graph else { return };
         if let Some(p) = s.pending.take() {
-            self.curved = scene::curved_edges(g);
+            self.bends = scene::bends(g);
             self.active = Default::default();
             // Fuerza el reenvío de los radios al motor nuevo.
             self.radii = Arc::default();
@@ -1415,7 +1605,7 @@ impl App {
                 &g,
                 &m.coloring,
                 &self.radii,
-                &self.curved,
+                &self.bends,
                 version,
                 scene::Look {
                     dark: self.settings.dark,
@@ -1467,12 +1657,14 @@ impl App {
             d.source(),
         );
         let name = d.name();
+        let combine = d.combine;
         self.spawn("open", move || {
             let r = match &edges {
                 Some(e) => io::build_graph(&name, e, nodes.as_deref(), &mapping),
                 None => load_source(&source, &mapping, &name),
             };
             Some(match r {
+                Ok(g) if combine => Event::CombineReady(Box::new(g), name),
                 Ok(g) => Event::GraphReady(Box::new(g), source, mapping),
                 Err(e) => Event::Failed("open", e.text(l)),
             })
@@ -1517,7 +1709,7 @@ pub fn finding_title(g: &Graph, f: &Finding, l: Lang) -> String {
             ),
             None => label(0).into(),
         },
-        FindingKind::MinCut => format!("{} {}", f.edges.len(), l.t("aristas", "edges")),
+        FindingKind::MinCut => names::edges(f.edges.len(), l),
         _ => label(0).into(),
     }
 }
@@ -1530,6 +1722,7 @@ impl eframe::App for App {
         let s = &mut *guard;
         self.tick(s);
         self.layout_panels(ui, s);
+        self.run_queue(s);
         self.show_dialogs(s);
         self.show_palette(s);
     }
@@ -1545,5 +1738,7 @@ impl eframe::App for App {
             r.task.cancel();
         }
         self.server = None;
+        let dirty = self.shared.read().dirty;
+        self.close_autosave(dirty);
     }
 }

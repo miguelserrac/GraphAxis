@@ -23,11 +23,15 @@ const EDGE_CURVED: u32 = 256u;
 const EDGE_DASHED: u32 = 512u;
 const EDGE_DIRECTED: u32 = 1024u;
 const EDGE_FOCUS: u32 = 2048u;
+const EDGE_LOOP: u32 = 4096u;
+// Tramos de una arista curva.
+const CURVE_STEPS: f32 = 24.0;
 
 const NODE_SELECTED: u32 = 1u;
 const NODE_FOCUS: u32 = 2u;
 const NODE_ALERT: u32 = 4u;
 const NODE_GHOST: u32 = 8u;
+const NODE_PINNED: u32 = 16u;
 
 fn to_px(p: vec2<f32>) -> vec2<f32> {
     return (p - g.center) * g.scale;
@@ -85,7 +89,8 @@ struct EdgeIn {
     @location(0) src: u32,
     @location(1) dst: u32,
     @location(2) color: u32,
-    // Bits 0–7: grosor en 1/16 de punto. Resto: indicadores.
+    // Bits 0–7: grosor en 1/16 de punto. Bits 8–12: indicadores.
+    // Bits 16–20: separación de la arista paralela o número de bucle, más 16.
     @location(3) style: u32,
 }
 
@@ -96,13 +101,26 @@ struct EdgeOut {
     @location(1) @interpolate(linear) line: vec4<f32>,
 }
 
+fn bend(style: u32) -> f32 {
+    return f32((style >> 16u) & 31u) - 16.0;
+}
+
+// Bucle: centro de la circunferencia, su radio y el ángulo en que sale del nodo.
+fn loop_shape(a: vec2<f32>, r: f32, style: u32) -> vec4<f32> {
+    let big = (r * 0.9 + 6.0 * g.ppp) * (1.0 + 0.3 * bend(style));
+    let near = r + 1.5 * g.ppp;
+    let from_angle = acos(clamp(1.0 - near * near / (2.0 * big * big), -1.0, 1.0));
+    return vec4<f32>(a.x, a.y - big, big, from_angle);
+}
+
 fn control(a: vec2<f32>, b: vec2<f32>, style: u32) -> vec2<f32> {
     let mid = (a + b) * 0.5;
     if (style & EDGE_CURVED) == 0u {
         return mid;
     }
     let d = b - a;
-    return mid + vec2<f32>(d.y, -d.x) * 0.14;
+    let k = bend(style);
+    return mid + vec2<f32>(d.y, -d.x) * sign(k) * 0.14 * pow(abs(k), 0.8);
 }
 
 fn half_width(style: u32) -> f32 {
@@ -119,10 +137,22 @@ fn vs_edge(e: EdgeIn, @builtin(vertex_index) vi: u32) -> EdgeOut {
     let side = f32(vi & 1u) * 2.0 - 1.0;
     let c = control(a, b, e.style);
     if (e.style & EDGE_CURVED) != 0u {
-        t = t / 10.0;
+        t = t / CURVE_STEPS;
     }
-    let p = mix(mix(a, c, t), mix(c, b, t), t);
-    let dir = mix(c - a, b - c, t);
+    let is_loop = (e.style & EDGE_LOOP) != 0u;
+    var p = mix(mix(a, c, t), mix(c, b, t), t);
+    var dir = mix(c - a, b - c, t);
+    var run = len;
+    var extent = len * 0.6 * f32((e.style & EDGE_CURVED) != 0u);
+    if is_loop {
+        let s = loop_shape(a, radius_px(e.src), e.style);
+        let sweep = 6.2831853 - 2.0 * s.w;
+        let angle = s.w + sweep * t;
+        p = s.xy + s.z * vec2<f32>(sin(angle), cos(angle));
+        dir = vec2<f32>(cos(angle), -sin(angle));
+        run = sweep * s.z;
+        extent = 2.0 * s.z;
+    }
     let tangent = dir / max(length(dir), 1e-3);
     let normal = vec2<f32>(-tangent.y, tangent.x);
     let hw = half_width(e.style);
@@ -135,9 +165,9 @@ fn vs_edge(e: EdgeIn, @builtin(vertex_index) vi: u32) -> EdgeOut {
     if (e.style & EDGE_FOCUS) == 0u {
         o.color.a *= g.edge_alpha;
     }
-    o.line = vec4<f32>(side * reach, t * len, drawn, f32((e.style & EDGE_DASHED) != 0u));
+    o.line = vec4<f32>(side * reach, t * run, drawn, f32((e.style & EDGE_DASHED) != 0u));
     // Fuera del lienzo: descarta la instancia sin rasterizarla.
-    let lim = g.viewport * 0.5 + 8.0 + len * 0.15 * f32((e.style & EDGE_CURVED) != 0u);
+    let lim = g.viewport * 0.5 + 8.0 + extent;
     if max(a.x, b.x) < -lim.x || min(a.x, b.x) > lim.x || max(a.y, b.y) < -lim.y || min(a.y, b.y) > lim.y {
         o.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
     }
@@ -169,12 +199,22 @@ fn vs_arrow(e: EdgeIn, @builtin(vertex_index) vi: u32) -> EdgeOut {
     let c = control(a, b, e.style);
     let rb = radius_px(e.dst) + 1.5 * g.ppp;
     let size = clamp(half_width(e.style) * 4.0 + 3.0 * g.ppp, 4.0 * g.ppp, 13.0 * g.ppp);
-    if (e.style & EDGE_DIRECTED) == 0u || distance(a, b) < rb + size * 2.0 {
+    let is_loop = (e.style & EDGE_LOOP) != 0u;
+    if (e.style & EDGE_DIRECTED) == 0u || (!is_loop && distance(a, b) < rb + size * 2.0) {
         return o;
     }
-    let dir = normalize(b - c);
+    var dir: vec2<f32>;
+    var tip: vec2<f32>;
+    if is_loop {
+        let s = loop_shape(a, radius_px(e.src), e.style);
+        let end = 6.2831853 - s.w;
+        tip = s.xy + s.z * vec2<f32>(sin(end), cos(end));
+        dir = vec2<f32>(cos(end - 0.25), -sin(end - 0.25));
+    } else {
+        dir = normalize(b - c);
+        tip = b - dir * rb;
+    }
     let n = vec2<f32>(-dir.y, dir.x);
-    let tip = b - dir * rb;
     var p = tip;
     if vi == 1u {
         p = tip - dir * size + n * size * 0.42;
@@ -257,6 +297,12 @@ fn fs_node(in: NodeOut) -> @location(0) vec4<f32> {
         let bw = min(0.55 * p, r * 0.16);
         let edge = ring(d, r - bw, bw) * smoothstep(3.0 * p, 5.0 * p, r);
         c = over(c, g.border.rgb, edge * in.color.a * g.border.a);
+    }
+    if (in.flags & NODE_PINNED) != 0u {
+        // Punto central: se lee como una chincheta a cualquier color.
+        let dot = max(r * 0.3, 1.3 * p);
+        c = over(c, g.background.rgb, 1.0 - smoothstep(dot + p - 0.5, dot + p + 0.5, d));
+        c = over(c, g.accent.rgb, 1.0 - smoothstep(dot - 0.5, dot + 0.5, d));
     }
     if (in.flags & NODE_SELECTED) != 0u {
         // Aro grueso separado del nodo por una franja del color del fondo: se

@@ -49,6 +49,16 @@ impl App {
             };
             if btn(
                 ui,
+                Icon::New,
+                l.t("Nuevo", "New"),
+                l.t("Proyecto nuevo (Ctrl+N)", "New project (Ctrl+N)"),
+            )
+            .clicked()
+            {
+                self.exec(s, Cmd::New);
+            }
+            if btn(
+                ui,
                 Icon::Import,
                 l.t("Importar", "Import"),
                 l.t("Importar datos (Ctrl+I)", "Import data (Ctrl+I)"),

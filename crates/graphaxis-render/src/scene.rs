@@ -9,6 +9,8 @@ pub mod node_flag {
     pub const FOCUS: u32 = 2;
     pub const ALERT: u32 = 4;
     pub const GHOST: u32 = 8;
+    /// La física no lo desplaza.
+    pub const PINNED: u32 = 16;
 }
 
 /// Indicadores de arista, sobre los 8 bits de grosor.
@@ -18,6 +20,21 @@ pub mod edge_flag {
     pub const DIRECTED: u32 = 1024;
     /// Ignora la opacidad global de aristas.
     pub const FOCUS: u32 = 2048;
+    /// Arista de un nodo a sí mismo; se marca además como curva.
+    pub const LOOP: u32 = 4096;
+
+    /// Separación de una arista paralela, en `-15..=15`. En los bucles es su
+    /// número de orden.
+    pub const fn bend(k: i32) -> u32 {
+        let k = if k < -15 {
+            -15
+        } else if k > 15 {
+            15
+        } else {
+            k
+        };
+        ((k + 16) as u32) << 16
+    }
 }
 
 #[repr(C)]
@@ -47,6 +64,10 @@ impl EdgeInstance {
             color,
             width_flags: ((width * 16.0).round() as u32).clamp(1, 255) | flags,
         }
+    }
+
+    pub fn bend(&self) -> i32 {
+        (self.width_flags >> 16 & 31) as i32 - 16
     }
 
     pub fn is_curved(&self) -> bool {

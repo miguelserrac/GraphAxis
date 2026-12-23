@@ -2,6 +2,7 @@
 
 use crate::{
     app::{App, Pending, Pick},
+    build::{ColumnDraft, CombineDraft, EdgeDraft, NewDraft, QuickDraft},
     export::Format,
     icons::Icon,
     panels::{inspector::cell, status::thousands},
@@ -14,12 +15,13 @@ use egui::{
 };
 use egui_extras::{Column, TableBuilder};
 use graphaxis_core::{
+    generate::Spec,
     io::{guess_mapping, Mapping, RawTable},
     project::Source,
     view::Lang,
     ParallelPolicy,
 };
-use graphaxis_mcp::{McpConfig, SharedGraphState};
+use graphaxis_mcp::{recovery, McpConfig, SharedGraphState};
 use std::{path::PathBuf, sync::Arc};
 
 pub enum Dialog {
@@ -28,6 +30,13 @@ pub enum Dialog {
     Export(Format, u32),
     Mcp(McpDraft),
     Settings,
+    New(Box<NewDraft>),
+    Generate(Spec),
+    Quick(QuickDraft),
+    Edge(EdgeDraft),
+    Column(ColumnDraft),
+    Combine(Box<CombineDraft>),
+    Recover(Vec<recovery::Copy>),
     /// Acción pendiente y si se está guardando antes de continuarla.
     Unsaved(Pending, bool),
 }
@@ -63,6 +72,8 @@ pub struct ImportDraft {
     query: String,
     pub busy: bool,
     pub error: Option<String>,
+    /// Los datos se añaden al proyecto actual en lugar de sustituirlo.
+    pub combine: bool,
 }
 
 impl ImportDraft {
@@ -77,6 +88,7 @@ impl ImportDraft {
             query: String::new(),
             busy: false,
             error: None,
+            combine: false,
         }
     }
 
@@ -91,7 +103,12 @@ impl ImportDraft {
             tables,
             busy: false,
             error: None,
+            combine: false,
         }
+    }
+
+    pub fn combined(self, combine: bool) -> Self {
+        Self { combine, ..self }
     }
 
     pub fn set_nodes(&mut self, path: PathBuf, t: RawTable) {
@@ -134,18 +151,18 @@ impl ImportDraft {
 }
 
 /// Resultado de mostrar un diálogo.
-enum Next {
+pub enum Next {
     Keep(Dialog),
     Close,
 }
 
-fn title(ui: &mut Ui, text: &str) {
+pub fn title(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).font(theme::strong(16.0)));
     ui.add_space(4.0);
 }
 
 /// Botones inferiores, con el principal a la derecha.
-fn footer(ui: &mut Ui, cancel: &str, ok: &str, enabled: bool) -> (bool, bool) {
+pub fn footer(ui: &mut Ui, cancel: &str, ok: &str, enabled: bool) -> (bool, bool) {
     ui.add_space(8.0);
     ui.allocate_ui_with_layout(
         vec2(ui.available_width(), 30.0),
@@ -174,7 +191,9 @@ impl App {
         let width = match &d {
             Dialog::Import(_) => 640.0,
             Dialog::Mcp(_) => 520.0,
-            Dialog::Settings => 460.0,
+            Dialog::Settings | Dialog::New(_) | Dialog::Combine(_) => 460.0,
+            Dialog::Quick(_) => 680.0,
+            Dialog::Recover(_) => 520.0,
             _ => 400.0,
         };
         let r = Modal::new(Id::unique("dialog"))
@@ -192,6 +211,13 @@ impl App {
                     Dialog::Export(f, x) => self.export_dialog(ui, s, f, x),
                     Dialog::Mcp(m) => self.mcp_dialog(ui, m),
                     Dialog::Settings => self.settings_dialog(ui, s),
+                    Dialog::New(d) => self.new_dialog(ui, s, *d),
+                    Dialog::Generate(d) => self.generate_dialog(ui, s, d),
+                    Dialog::Quick(d) => self.quick_dialog(ui, s, d),
+                    Dialog::Edge(d) => self.edge_dialog(ui, s, d),
+                    Dialog::Column(d) => self.column_dialog(ui, s, d),
+                    Dialog::Combine(d) => self.combine_dialog(ui, s, d),
+                    Dialog::Recover(d) => self.recover_dialog(ui, s, d),
                     Dialog::Unsaved(p, saving) => self.unsaved_dialog(ui, s, p, saving),
                 }
             });
@@ -207,7 +233,14 @@ impl App {
     fn import_dialog(&mut self, ui: &mut Ui, mut d: Box<ImportDraft>) -> Next {
         let l = self.lang();
         let t = Tokens::of(ui);
-        title(ui, l.t("Importar datos", "Import data"));
+        if d.combine {
+            title(
+                ui,
+                l.t("Añadir datos al proyecto", "Add data to the project"),
+            );
+        } else {
+            title(ui, l.t("Importar datos", "Import data"));
+        }
         ui.add(
             egui::Label::new(
                 RichText::new(d.path.display().to_string())
@@ -333,6 +366,8 @@ impl App {
             && !d.mapping.target.is_empty();
         let ok = if d.busy {
             l.t("Importando…", "Importing…")
+        } else if d.combine {
+            l.t("Continuar", "Continue")
         } else {
             l.t("Importar", "Import")
         };

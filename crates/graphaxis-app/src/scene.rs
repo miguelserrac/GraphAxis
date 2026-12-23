@@ -146,18 +146,66 @@ pub fn ranking(g: &Graph, radii: &[f32]) -> Vec<u32> {
     o
 }
 
-/// Aristas paralelas o recíprocas: se dibujan curvas para no solaparse.
-pub fn curved_edges(g: &Graph) -> BitSet {
-    let t = &g.topo;
-    let mut seen: HashMap<(u32, u32), u32> = HashMap::with_capacity(g.edge_count());
-    for e in 0..g.edge_count() {
-        let (a, b) = (t.edge_sources[e], t.edge_targets[e]);
-        *seen.entry((a.min(b), a.max(b))).or_default() += 1;
+fn shape_flags(is_loop: bool, bend: i8) -> u32 {
+    match (is_loop, bend) {
+        (true, k) => edge_flag::CURVED | edge_flag::LOOP | edge_flag::bend(k.into()),
+        (_, 0) => 0,
+        (_, k) => edge_flag::CURVED | edge_flag::bend(k.into()),
     }
-    BitSet::from_fn(g.edge_count(), |e| {
-        let (a, b) = (t.edge_sources[e], t.edge_targets[e]);
-        a != b && seen[&(a.min(b), a.max(b))] > 1
-    })
+}
+
+/// Arista con la misma forma que en el lienzo.
+pub fn edge_instance(
+    g: &Graph,
+    bends: &[i8],
+    e: u32,
+    color: u32,
+    width: f32,
+    flags: u32,
+) -> EdgeInstance {
+    let i = e as usize;
+    let (a, b) = (g.topo.edge_sources[i], g.topo.edge_targets[i]);
+    EdgeInstance::new(a, b, color, width, flags | shape_flags(a == b, bends[i]))
+}
+
+/// Separación de cada arista para que ninguna tape a otra: las rectas llevan 0
+/// y los bucles, su número de orden.
+pub fn bends(g: &Graph) -> Vec<i8> {
+    let t = &g.topo;
+    let mut seen: HashMap<(u32, u32), (i32, i32)> = HashMap::with_capacity(g.edge_count());
+    let ends = |e: usize| (t.edge_sources[e], t.edge_targets[e]);
+    for e in 0..g.edge_count() {
+        let (a, b) = ends(e);
+        let c = seen.entry((a.min(b), a.max(b))).or_default();
+        if a <= b {
+            c.0 += 1;
+        } else {
+            c.1 += 1;
+        }
+    }
+    let total = seen.clone();
+    seen.values_mut().for_each(|c| *c = (0, 0));
+    (0..g.edge_count())
+        .map(|e| {
+            let (a, b) = ends(e);
+            let key = (a.min(b), a.max(b));
+            let (all, Some(c)) = (total[&key], seen.get_mut(&key)) else {
+                return 0;
+            };
+            let nth = if a <= b { &mut c.0 } else { &mut c.1 };
+            *nth += 1;
+            let k = if a == b {
+                *nth - 1
+            } else if all.0 > 0 && all.1 > 0 {
+                // Cada sentido se abre hacia su lado.
+                *nth
+            } else {
+                // Todas en el mismo sentido: 0, 1, -1, 2, -2…
+                (*nth / 2) * if *nth % 2 == 0 { 1 } else { -1 }
+            };
+            k.clamp(-15, 15) as i8
+        })
+        .collect()
 }
 
 /// Tema y acento con los que se pinta el lienzo.
@@ -173,7 +221,7 @@ pub fn build(
     g: &Graph,
     coloring: &Coloring,
     radii: &Arc<Vec<f32>>,
-    curved: &BitSet,
+    bends: &[i8],
     version: u64,
     look: Look,
 ) -> Scene {
@@ -211,6 +259,9 @@ pub fn build(
             color = alert;
         } else if blast.get(u) {
             flags |= node_flag::ALERT;
+        }
+        if s.pinned.get(u) {
+            flags |= node_flag::PINNED;
         }
         if selected.get(u) {
             flags |= node_flag::SELECTED;
@@ -254,7 +305,7 @@ pub fn build(
             0.2
         };
         let mut width = 0.7 + 2.3 * k;
-        let mut flags = directed | if curved.get(e) { edge_flag::CURVED } else { 0 };
+        let mut flags = directed | shape_flags(a == b, bends[i]);
         let (ca, cb) = (coloring.colors[a as usize], coloring.colors[b as usize]);
         // Las aristas internas heredan el color del grupo; el resto es neutro.
         let mut color = if ca == cb { ca } else { neutral };
@@ -313,8 +364,8 @@ mod tests {
         let r = Arc::new(radii(&g, Some("degree"), 1.0));
         let c = Coloring::new(&g, s.style.color_by.as_deref(), s.style.palette, true);
         assert!(matches!(c.legend, Legend::Categories(_)));
-        let curved = curved_edges(&g);
-        let all = build(&s, &g, &c, &r, &curved, 1, LOOK);
+        let bends = bends(&g);
+        let all = build(&s, &g, &c, &r, &bends, 1, LOOK);
         assert_eq!(
             (all.nodes.len(), all.edges.len()),
             (g.node_count(), g.edge_count())
@@ -322,13 +373,45 @@ mod tests {
 
         s.set_dropped(&[0], &[]);
         s.focus.nodes = vec![1, 2];
-        let f = build(&s, &g, &c, &r, &curved, 2, LOOK);
+        let f = build(&s, &g, &c, &r, &bends, 2, LOOK);
         let flags = |u| f.nodes.iter().find(|x| x.id == u).unwrap().flags;
         assert_ne!(flags(0) & node_flag::GHOST, 0);
         assert_ne!(flags(1) & node_flag::FOCUS, 0);
 
         s.set_isolated(Some(Arc::new(vec![1, 2, 3])));
-        assert_eq!(build(&s, &g, &c, &r, &curved, 3, LOOK).nodes.len(), 3);
+        assert_eq!(build(&s, &g, &c, &r, &bends, 3, LOOK).nodes.len(), 3);
+    }
+
+    #[test]
+    fn loops_and_parallels_get_their_own_place() {
+        let mut b = graphaxis_core::GraphBuilder::new("t", true);
+        let (x, y, z) = (b.node("x"), b.node("y"), b.node("z"));
+        for (a, c) in [
+            (x, y),
+            (x, y),
+            (x, y),
+            (y, z),
+            (z, y),
+            (z, y),
+            (x, x),
+            (x, x),
+            (x, z),
+        ] {
+            b.edge(a, c, 1.0);
+        }
+        let g = b.finish(vec![], vec![]).unwrap();
+        assert_eq!(bends(&g), [0, 1, -1, 1, 1, 2, 0, 1, 0]);
+        let mut s = SharedGraphState::default();
+        s.load(g.clone(), Source::Embedded, Mapping::default());
+        let c = Coloring::new(&g, None, Palette::Mono, true);
+        let r = Arc::new(radii(&g, None, 1.0));
+        let scene = build(&s, &g, &c, &r, &bends(&g), 1, LOOK);
+        assert_eq!(scene.straight_edges, 2);
+        let loops = scene
+            .edges
+            .iter()
+            .filter(|e| e.width_flags & edge_flag::LOOP != 0);
+        assert_eq!(loops.count(), 2);
     }
 
     #[test]

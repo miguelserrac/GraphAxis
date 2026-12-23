@@ -4,15 +4,18 @@ use crate::{
     app::{finding_title, App, Cmd},
     canvas::color,
     chart,
+    editors::{draft_field, value_field},
     icons::Icon,
     names,
     panels::status::thousands,
     theme::{self, Tokens},
-    widgets::{self, card, kv, kv_color, section, swatch, Btn, Kind},
+    widgets::{self, card, field, kv, kv_color, section, swatch, Btn, Kind},
 };
-use egui::{Align, CursorIcon, Frame, Layout, Margin, RichText, ScrollArea, Sense, Ui};
+use egui::{Align, CursorIcon, Frame, Id, Layout, Margin, RichText, ScrollArea, Sense, Ui};
 use graphaxis_algo::report::{details_text, finding_name, fmt_num, strategy_color, strategy_name};
-use graphaxis_core::{view::Lang, ColumnData, ColumnKind, Graph, Table};
+use graphaxis_core::{
+    edit::On, sheet::Field, view::Lang, ColumnData, ColumnKind, ColumnType, Graph, Table, Value,
+};
 use graphaxis_mcp::SharedGraphState;
 
 /// Hallazgos listados en el inspector; la tabla inferior los muestra todos.
@@ -35,6 +38,22 @@ pub fn cell(c: &ColumnData, row: u32, l: Lang) -> String {
     }
 }
 
+/// Papel especial de una columna, si lo tiene.
+pub fn role_name(g: &Graph, on: On, name: &str, l: Lang) -> Option<&'static str> {
+    let is = |r: &Option<String>| r.as_deref() == Some(name);
+    match on {
+        On::Nodes if is(&g.label_col) => Some(l.t("Etiqueta", "Label")),
+        On::Nodes if is(&g.category_col) => Some(l.t("Categoría", "Category")),
+        On::Edges if is(&g.timestamp_col) => Some(l.t("Fecha", "Timestamp")),
+        _ => None,
+    }
+}
+
+/// Decimal más corto que representa el peso, sin el ruido de pasar a 64 bits.
+pub fn shortest(w: f32) -> f64 {
+    w.to_string().parse().unwrap_or(f64::from(w))
+}
+
 impl App {
     pub fn inspector(&mut self, ui: &mut Ui, s: &mut SharedGraphState) {
         let l = self.lang();
@@ -54,6 +73,7 @@ impl App {
                             widgets::empty(ui, l.t("Sin selección", "No selection"));
                             return;
                         };
+                        self.stale_card(ui, s);
                         match (s.selection.as_slice(), s.selected_edge) {
                             (_, Some(e)) => self.edge_details(ui, s, &g, e),
                             (&[u], _) => self.node_details(ui, s, &g, u),
@@ -69,7 +89,7 @@ impl App {
                             }
                             (n, _) => {
                                 let n = n.len();
-                                self.many_details(ui, s, n);
+                                self.many_details(ui, s, &g, n);
                             }
                         }
                         self.impact(ui, s, &g);
@@ -83,6 +103,7 @@ impl App {
         let l = self.lang();
         let t = Tokens::of(ui);
         section(ui, l.t("Nodo", "Node"));
+        let focus = std::mem::take(&mut self.editing.focus_field);
         ui.add(egui::Label::new(RichText::new(g.label(u)).font(theme::strong(15.0))).wrap());
         if g.label(u) != g.id(u) {
             ui.add(
@@ -145,10 +166,11 @@ impl App {
                 }
             }
         });
+        self.data_card(ui, s, g, On::Nodes, &[u], focus);
         self.simulate_button(
             ui,
             s,
-            l.t("Simular caída de este nodo", "Simulate removing this node"),
+            l.t("Simular caída (temporal)", "Simulate removal (temporary)"),
         );
         // El resultado de la simulación aparece junto al botón que la lanza.
         self.impact(ui, s, g);
@@ -160,15 +182,227 @@ impl App {
             l.t("Métricas", "Metrics"),
             l,
         );
-        properties(
-            ui,
-            &g.nodes,
-            u,
-            ColumnKind::Attribute,
-            l.t("Propiedades", "Properties"),
-            l,
-        );
         self.neighbours(ui, s, g, u);
+    }
+
+    /// Campos editables de uno o varios elementos.
+    fn data_card(
+        &mut self,
+        ui: &mut Ui,
+        s: &SharedGraphState,
+        g: &Graph,
+        on: On,
+        rows: &[u32],
+        focus: bool,
+    ) {
+        let l = self.lang();
+        let table = if on == On::Edges { &g.edges } else { &g.nodes };
+        let many = rows.len() > 1;
+        let title = if many {
+            l.t("Edición en bloque", "Bulk edit")
+        } else {
+            l.t("Datos", "Data")
+        };
+        section(ui, title);
+        let key = match (on, rows) {
+            // El borrador sigue al elemento aunque cambie de índice.
+            (On::Nodes, &[u]) => Id::unique(("cell", g.id(u))),
+            (On::Edges, &[e]) => Id::unique(("cell-edge", e, s.load_revision)),
+            _ => Id::unique(("cell-many", rows)),
+        };
+        let mut set: Option<(Field, Value)> = None;
+        let mut first = None;
+        card(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 5.0;
+            if let (On::Nodes, &[u]) = (on, rows) {
+                let id = key.with("id");
+                first = Some(id);
+                field(ui, l.t("Identificador", "Identifier"), |ui| {
+                    let check = |x: &str| {
+                        let x = x.trim();
+                        if x.is_empty() {
+                            return Some(
+                                l.t("Escribe un identificador", "Type an identifier").into(),
+                            );
+                        }
+                        let taken = g.ids.find(x).is_some_and(|v| v != u);
+                        taken.then(|| {
+                            l.t(
+                                "Ese identificador ya existe",
+                                "That identifier already exists",
+                            )
+                            .into()
+                        })
+                    };
+                    let w = ui.available_width();
+                    if let Some(x) = draft_field(ui, id, g.id(u), "", w, check) {
+                        set = Some((Field::Id, Value::Text(x)));
+                    }
+                });
+            }
+            if on == On::Edges {
+                let id = key.with("weight");
+                first = Some(id);
+                field(ui, l.t("Peso", "Weight"), |ui| {
+                    let w = g.topo.edge_weights[rows[0] as usize];
+                    let same = rows.iter().all(|&e| g.topo.edge_weights[e as usize] == w);
+                    let v = same.then(|| Value::Float(shortest(w)));
+                    let new = value_field(ui, id, v.as_ref(), ColumnType::Float, &[], l);
+                    if let Some(x) = new.filter(|x| !x.is_null()) {
+                        set = Some((Field::Weight, x));
+                    }
+                });
+            }
+            // Una columna «weight» importada repite el peso de arriba.
+            let twin = |c: &str| on == On::Edges && c == "weight";
+            for c in table.attributes().filter(|c| !twin(&c.name)) {
+                let id = key.with(&*c.name);
+                first = first.or(Some(id));
+                let role = role_name(g, on, &c.name, l);
+                let name = names::column(&c.name, l);
+                let label = match role {
+                    Some(r) if r != name => format!("{name} · {r}"),
+                    _ => name,
+                };
+                field(ui, &label, |ui| {
+                    let same = rows[1..].iter().all(|&r| c.data.same(r, &c.data, rows[0]));
+                    let v = same.then(|| c.data.value(rows[0]));
+                    let options = self.used_values(&c.data);
+                    let ty = c.data.column_type();
+                    if let Some(x) = value_field(ui, id, v.as_ref(), ty, &options, l) {
+                        set = Some((Field::Attribute(c.name.to_string()), x));
+                    }
+                });
+            }
+            let hint = l.t(
+                "Crea una columna para todos los elementos",
+                "Create a column for every item",
+            );
+            if Btn::new(l.t("Añadir campo", "Add field"))
+                .with(Icon::New)
+                .kind(Kind::Ghost)
+                .height(22.0)
+                .hint(hint)
+                .show(ui)
+                .clicked()
+            {
+                self.later(Cmd::Column(on, None));
+            }
+        });
+        if let (true, Some(id)) = (focus, first) {
+            ui.memory_mut(|m| m.request_focus(id));
+        }
+        if let Some((f, v)) = set {
+            self.later(Cmd::Set(on, rows.to_vec(), f, v));
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+            let mut run = None;
+            let mut b = |ui: &mut Ui, icon, hint: &str, cmd: Cmd| {
+                if Btn::icon(icon)
+                    .kind(Kind::Normal)
+                    .hint(hint)
+                    .show(ui)
+                    .clicked()
+                {
+                    run = Some(cmd);
+                }
+            };
+            b(
+                ui,
+                Icon::Copy,
+                l.t("Duplicar (Ctrl+D)", "Duplicate (Ctrl+D)"),
+                Cmd::Duplicate,
+            );
+            match (on, rows) {
+                (On::Edges, _) => {
+                    b(
+                        ui,
+                        Icon::Swap,
+                        l.t("Invertir sentido", "Reverse direction"),
+                        Cmd::Reverse,
+                    );
+                }
+                (_, &[u]) => {
+                    b(
+                        ui,
+                        Icon::Edge,
+                        l.t("Conectar con…", "Connect to…"),
+                        Cmd::Connect(u),
+                    );
+                    b(
+                        ui,
+                        Icon::Merge,
+                        l.t("Fusionar con…", "Merge into…"),
+                        Cmd::MergeWith(u),
+                    );
+                }
+                (_, r) => {
+                    let text = l.t(
+                        "Fusionar en el primer nodo seleccionado",
+                        "Merge into the first selected node",
+                    );
+                    b(ui, Icon::Merge, text, Cmd::Merge(r[0], r[1..].to_vec()));
+                    let text = l.t("Invertir aristas entre ellos", "Reverse edges among them");
+                    b(ui, Icon::Swap, text, Cmd::Reverse);
+                    let text = l.t(
+                        "Crear proyecto con la selección",
+                        "New project from selection",
+                    );
+                    b(ui, Icon::New, text, Cmd::Extract);
+                }
+            }
+            if on == On::Nodes {
+                let all = rows.iter().all(|&u| s.pinned.get(u));
+                let text = if all {
+                    l.t("Soltar posición", "Unpin position")
+                } else {
+                    l.t("Fijar posición", "Pin position")
+                };
+                let r = Btn::icon(Icon::Pin)
+                    .kind(Kind::Normal)
+                    .active(all)
+                    .hint(text)
+                    .show(ui);
+                if r.clicked() {
+                    run = Some(Cmd::TogglePin);
+                }
+            }
+            let r = Btn::new(l.t("Borrar datos", "Delete data"))
+                .with(Icon::Trash)
+                .hint(l.t(
+                    "Elimina los datos del proyecto (Supr). Se puede deshacer.",
+                    "Removes the data from the project (Del). It can be undone.",
+                ))
+                .show(ui);
+            if r.clicked() {
+                run = Some(Cmd::Delete);
+            }
+            if let Some(c) = run {
+                self.later(c);
+            }
+        });
+    }
+
+    /// Valores de una columna de texto con pocos distintos, para sugerirlos.
+    pub fn used_values(&mut self, c: &std::sync::Arc<ColumnData>) -> std::sync::Arc<Vec<String>> {
+        let key = std::sync::Arc::as_ptr(c) as usize;
+        self.options
+            .entry(key)
+            .or_insert_with(|| {
+                let mut v = Vec::new();
+                if let ColumnData::Text(t) = &**c {
+                    // El conjunto interno puede conservar textos ya sin uso.
+                    if t.pool_len() <= 200 {
+                        let used: std::collections::BTreeSet<&str> = t.iter().flatten().collect();
+                        if used.len() <= 40 && used.len() * 2 <= t.len().max(8) {
+                            v = used.into_iter().map(str::to_owned).collect();
+                        }
+                    }
+                }
+                std::sync::Arc::new(v)
+            })
+            .clone()
     }
 
     fn simulate_button(&mut self, ui: &mut Ui, s: &mut SharedGraphState, text: &str) {
@@ -185,6 +419,7 @@ impl App {
                 self.exec(s, Cmd::Simulate);
             }
         } else if Btn::new(text)
+            .with(Icon::Power)
             .kind(Kind::Danger)
             .full()
             .height(30.0)
@@ -200,7 +435,9 @@ impl App {
         let t = Tokens::of(ui);
         let mut n: Vec<(u32, u32, bool)> = g.topo.raw_out(u).map(|(w, e)| (w, e, true)).collect();
         if g.topo.directed {
-            n.extend(g.topo.raw_in(u).map(|(w, e)| (w, e, false)));
+            // Un bucle ya aparece como arista de salida.
+            let incoming = g.topo.raw_in(u).filter(|x| x.0 != u);
+            n.extend(incoming.map(|(w, e)| (w, e, false)));
         }
         n.retain(|x| s.masks.is_edge_active(x.1) && s.masks.is_node_active(x.0));
         let w = |e: u32| g.topo.edge_weights[e as usize];
@@ -260,9 +497,11 @@ impl App {
     }
 
     pub fn select_edge(&mut self, s: &mut SharedGraphState, e: u32) {
-        s.selection.clear();
-        s.selected_edge = Some(e);
-        s.version += 1;
+        self.pick_edge(s, e);
+        self.fly_edge(s, e);
+    }
+
+    pub fn fly_edge(&mut self, s: &SharedGraphState, e: u32) {
         if let Some(g) = &s.graph {
             let ends = [
                 g.topo.edge_sources[e as usize],
@@ -276,6 +515,7 @@ impl App {
         let l = self.lang();
         let i = e as usize;
         section(ui, l.t("Arista", "Edge"));
+        let focus = std::mem::take(&mut self.editing.focus_field);
         for (k, u) in [
             (l.t("Origen", "Source"), g.topo.edge_sources[i]),
             (l.t("Destino", "Target"), g.topo.edge_targets[i]),
@@ -285,27 +525,23 @@ impl App {
                 self.exec(s, Cmd::Go(u));
             }
         }
-        kv(
-            ui,
-            l.t("Peso", "Weight"),
-            &fmt_num(g.topo.edge_weights[i].into()),
-        );
+        self.data_card(ui, s, g, On::Edges, &[e], focus);
         let dropped = s.masks.dropped_edges.get(e);
         let text = if dropped {
             l.t("Restaurar arista", "Restore edge")
         } else {
-            l.t(
-                "Simular caída de esta arista",
-                "Simulate removing this edge",
-            )
+            l.t("Simular caída (temporal)", "Simulate removal (temporary)")
         };
         let kind = if dropped { Kind::Normal } else { Kind::Danger };
-        if Btn::new(text).kind(kind).full().show(ui).clicked() {
-            s.checkpoint("Simular caída de arista", "Simulate edge removal");
-            let mut set = s.masks.dropped_edges.clone();
-            set.set(e, !dropped);
-            let n: Vec<u32> = s.masks.dropped_nodes.iter().collect();
-            s.set_dropped(&n, &set.iter().collect::<Vec<_>>());
+        let icon = if dropped { Icon::Undo } else { Icon::Power };
+        if Btn::new(text)
+            .with(icon)
+            .kind(kind)
+            .full()
+            .show(ui)
+            .clicked()
+        {
+            self.toggle_edge_drop(s, e);
         }
         properties(
             ui,
@@ -315,23 +551,12 @@ impl App {
             l.t("Métricas", "Metrics"),
             l,
         );
-        properties(
-            ui,
-            &g.edges,
-            e,
-            ColumnKind::Attribute,
-            l.t("Propiedades", "Properties"),
-            l,
-        );
     }
 
-    fn many_details(&mut self, ui: &mut Ui, s: &mut SharedGraphState, n: usize) {
+    fn many_details(&mut self, ui: &mut Ui, s: &mut SharedGraphState, g: &Graph, n: usize) {
         let l = self.lang();
         section(ui, l.t("Selección", "Selection"));
-        ui.label(
-            RichText::new(format!("{} {}", thousands(n), l.t("nodos", "nodes")))
-                .font(theme::strong(15.0)),
-        );
+        ui.label(RichText::new(names::nodes(n, l)).font(theme::strong(15.0)));
         ui.horizontal(|ui| {
             if Btn::new(l.t("Aislar", "Isolate")).show(ui).clicked() {
                 let n = s.selection.clone();
@@ -354,13 +579,13 @@ impl App {
                 self.exec(s, Cmd::ShowAll);
             }
         });
+        let focus = std::mem::take(&mut self.editing.focus_field);
+        let rows = s.selection.clone();
+        self.data_card(ui, s, g, On::Nodes, &rows, focus);
         self.simulate_button(
             ui,
             s,
-            l.t(
-                "Simular caída de la selección",
-                "Simulate removing selection",
-            ),
+            l.t("Simular caída (temporal)", "Simulate removal (temporary)"),
         );
     }
 
@@ -399,10 +624,9 @@ impl App {
                 ui,
                 l.t("Eliminados", "Removed"),
                 &format!(
-                    "{} + {} {}",
-                    i.dropped_nodes,
-                    i.dropped_edges,
-                    l.t("aristas", "edges")
+                    "{} + {}",
+                    names::nodes(i.dropped_nodes, l),
+                    names::edges(i.dropped_edges, l)
                 ),
             );
             kv(
@@ -414,7 +638,7 @@ impl App {
             kv_color(
                 ui,
                 l.t("Radio de impacto", "Blast radius"),
-                &format!("{} {}", thousands(n), l.t("nodos", "nodes")),
+                &names::nodes(n, l),
                 if n > 0 { t.alert_text() } else { t.text },
             );
             if let (Some(a), Some(b)) = (i.flow_before, i.flow_after) {

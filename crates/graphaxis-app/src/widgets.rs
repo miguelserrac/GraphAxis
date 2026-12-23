@@ -161,6 +161,35 @@ impl<'a> Btn<'a> {
     }
 }
 
+/// Fila de menú con icono y atajo. `danger` la distingue como destructiva.
+pub fn menu_item(ui: &mut Ui, icon: Icon, text: &str, key: &str, danger: bool) -> bool {
+    let t = Tokens::of(ui);
+    let font = FontId::proportional(12.5);
+    let g = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER);
+    let k = ui
+        .painter()
+        .layout_no_wrap(key.to_owned(), theme::mono(10.0), t.muted);
+    let need = g.size().x + k.size().x + if key.is_empty() { 40.0 } else { 56.0 };
+    let (r, resp) =
+        ui.allocate_exact_size(vec2(ui.available_width().max(need), 26.0), Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), text));
+    let hot = resp.hovered() || resp.has_focus();
+    let c = if danger { t.alert_text() } else { t.text };
+    if hot {
+        ui.painter().rect_filled(r, RADIUS, t.hover);
+    }
+    let i = Rect::from_center_size(pos2(r.left() + 15.0, r.center().y), Vec2::splat(14.0));
+    icons::paint(ui.painter(), i, icon, if danger { c } else { t.text2 });
+    let y = r.center().y;
+    ui.painter()
+        .galley(pos2(r.left() + 30.0, y - g.size().y / 2.0), g, c);
+    let at = pos2(r.right() - 9.0 - k.size().x, y - k.size().y / 2.0);
+    ui.painter().galley(at, k, t.muted);
+    resp.clicked()
+}
+
 /// Título de sección en versalitas.
 pub fn section(ui: &mut Ui, text: &str) {
     ui.add_space(6.0);

@@ -3,6 +3,7 @@
 use crate::{
     app::{App, Cmd},
     icons::{self, Icon},
+    interact::Tool,
     names,
     theme::{self, Tokens},
     widgets::elide,
@@ -11,7 +12,7 @@ use egui::{
     pos2, vec2, Align2, Area, Frame, Id, Key, Margin, Order, Rect, ScrollArea, Sense, Stroke,
     TextEdit,
 };
-use graphaxis_core::{demos::Demo, view::Lang, view::LayoutKind, Graph};
+use graphaxis_core::{demos::Demo, edit::On, view::Lang, view::LayoutKind, Graph};
 use graphaxis_mcp::{Job, SharedGraphState};
 
 #[derive(Default)]
@@ -98,6 +99,19 @@ impl App {
         let run = l.t("Ejecutar", "Run");
         let mut v = vec![
             (
+                l.t("Proyecto nuevo", "New project").to_owned(),
+                "Ctrl+N",
+                Icon::New,
+                Cmd::New,
+            ),
+            (
+                l.t("Entrada rápida por texto", "Quick text entry")
+                    .to_owned(),
+                "T",
+                Icon::Text,
+                Cmd::Quick,
+            ),
+            (
                 l.t("Importar datos", "Import data").to_owned(),
                 "Ctrl+I",
                 Icon::Import,
@@ -158,7 +172,120 @@ impl App {
                     Cmd::Layout(k),
                 )
             }));
-            let rest: [(&str, &'static str, Icon, Cmd); 13] = [
+            let directed = s.graph.as_ref().is_some_and(|g| g.topo.directed);
+            let rest: Vec<(&str, &'static str, Icon, Cmd)> = vec![
+                (
+                    l.t("Añadir nodo", "Add node"),
+                    "N",
+                    Icon::AddNode,
+                    Cmd::Tool(Tool::Node),
+                ),
+                (
+                    l.t("Añadir arista", "Add edge"),
+                    "E",
+                    Icon::Edge,
+                    Cmd::Tool(Tool::Edge),
+                ),
+                (
+                    l.t("Añadir arista por nombre", "Add edge by name"),
+                    "",
+                    Icon::Edge,
+                    Cmd::NewEdge,
+                ),
+                (
+                    l.t("Generar un grafo", "Generate a graph"),
+                    "",
+                    Icon::Generate,
+                    Cmd::Generate,
+                ),
+                (
+                    l.t("Añadir datos de otro archivo", "Add data from another file"),
+                    "",
+                    Icon::Merge,
+                    Cmd::Combine,
+                ),
+                (
+                    l.t(
+                        "Crear proyecto con la selección",
+                        "New project from selection",
+                    ),
+                    "",
+                    Icon::New,
+                    Cmd::Extract,
+                ),
+                (
+                    l.t("Añadir campo a los nodos", "Add node field"),
+                    "",
+                    Icon::Table,
+                    Cmd::Column(On::Nodes, None),
+                ),
+                (
+                    l.t("Añadir campo a las aristas", "Add edge field"),
+                    "",
+                    Icon::Table,
+                    Cmd::Column(On::Edges, None),
+                ),
+                (
+                    l.t("Editar la selección", "Edit selection"),
+                    "",
+                    Icon::Edit,
+                    Cmd::Edit,
+                ),
+                (
+                    l.t("Seleccionar todo", "Select all"),
+                    "Ctrl+A",
+                    Icon::Cursor,
+                    Cmd::SelectAll,
+                ),
+                (
+                    l.t("Duplicar la selección", "Duplicate selection"),
+                    "Ctrl+D",
+                    Icon::Copy,
+                    Cmd::Duplicate,
+                ),
+                (
+                    l.t("Copiar la selección", "Copy selection"),
+                    "Ctrl+C",
+                    Icon::Copy,
+                    Cmd::Copy,
+                ),
+                (
+                    l.t("Invertir aristas", "Reverse edges"),
+                    "",
+                    Icon::Swap,
+                    Cmd::Reverse,
+                ),
+                (
+                    l.t("Fijar o soltar nodos", "Pin or unpin nodes"),
+                    "",
+                    Icon::Pin,
+                    Cmd::TogglePin,
+                ),
+                (
+                    if directed {
+                        l.t("Convertir en no dirigido", "Convert to undirected")
+                    } else {
+                        l.t("Convertir en dirigido", "Convert to directed")
+                    },
+                    "",
+                    Icon::Swap,
+                    Cmd::Directed(!directed),
+                ),
+                (
+                    l.t("Borrar datos de la selección", "Delete selected data"),
+                    l.t("Supr", "Del"),
+                    Icon::Trash,
+                    Cmd::Delete,
+                ),
+                (
+                    l.t(
+                        "Recalcular lo desactualizado",
+                        "Recalculate outdated results",
+                    ),
+                    "",
+                    Icon::Refresh,
+                    Cmd::Recalculate,
+                ),
                 (
                     l.t("Guardar proyecto", "Save project"),
                     "Ctrl+S",
@@ -189,8 +316,8 @@ impl App {
                     Icon::Play,
                     Cmd::TogglePhysics,
                 ),
-                (l.t("Deshacer", "Undo"), "Ctrl+Z", Icon::Undo, Cmd::Undo),
-                (l.t("Rehacer", "Redo"), "Ctrl+Y", Icon::Undo, Cmd::Redo),
+                (l.t("Deshacer", "Undo"), "Ctrl+Z", Icon::Undo, Cmd::Undo(1)),
+                (l.t("Rehacer", "Redo"), "Ctrl+Y", Icon::Redo, Cmd::Redo(1)),
                 (
                     l.t("Restablecer la vista", "Reset view"),
                     "",
@@ -209,7 +336,7 @@ impl App {
                         "Simulate removing selection",
                     ),
                     "",
-                    Icon::Warning,
+                    Icon::Power,
                     Cmd::Simulate,
                 ),
                 (
@@ -233,6 +360,12 @@ impl App {
             ];
             v.extend(rest.into_iter().map(|(a, b, c, d)| (a.to_owned(), b, c, d)));
         }
+        v.push((
+            l.t("Copias de recuperación", "Recovery copies").to_owned(),
+            "",
+            Icon::History,
+            Cmd::Recoveries,
+        ));
         v.push((
             l.t("Mostrar u ocultar el inspector", "Toggle inspector")
                 .to_owned(),

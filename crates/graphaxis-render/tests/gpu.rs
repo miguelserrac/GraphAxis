@@ -1,8 +1,8 @@
 //! Render real en GPU (o en un adaptador por software). Se omite sin adaptador.
 
 use graphaxis_render::{
-    edge_flag, node_flag, offscreen, pipeline::FrameParams, scene::pack_rgba, Camera, EdgeInstance,
-    NodeInstance, Scene, Theme,
+    edge_flag, geometry::EdgeShape, node_flag, offscreen, pipeline::FrameParams, scene::pack_rgba,
+    Camera, EdgeInstance, NodeInstance, Scene, Theme,
 };
 use std::sync::Arc;
 
@@ -43,7 +43,13 @@ fn draws_nodes_edges_and_flags() {
     };
     let white = pack_rgba([255, 255, 255], 255);
     scene.set_edges(vec![
-        EdgeInstance::new(1, 0, white, 4.0, edge_flag::CURVED | edge_flag::FOCUS),
+        EdgeInstance::new(
+            1,
+            0,
+            white,
+            4.0,
+            edge_flag::CURVED | edge_flag::bend(1) | edge_flag::FOCUS,
+        ),
         EdgeInstance::new(0, 1, white, 4.0, edge_flag::DIRECTED | edge_flag::FOCUS),
         EdgeInstance::new(0, 2, white, 4.0, edge_flag::DASHED | edge_flag::FOCUS),
     ]);
@@ -85,4 +91,70 @@ fn draws_nodes_edges_and_flags() {
     let info = png::Decoder::new(f).read_info().unwrap();
     assert_eq!(info.info().width, 400);
     std::fs::remove_file(dir).unwrap();
+}
+
+/// Lo que pinta el sombreador coincide con la geometría en CPU, que usan la
+/// selección de aristas y la exportación a SVG.
+#[test]
+fn loops_and_parallels_match_the_cpu_geometry() {
+    let Some((device, queue)) = device() else {
+        eprintln!("sin adaptador GPU: prueba omitida");
+        return;
+    };
+    let white = pack_rgba([255, 255, 255], 255);
+    let make = |a, b, flags| {
+        EdgeInstance::new(
+            a,
+            b,
+            white,
+            3.0,
+            flags | edge_flag::CURVED | edge_flag::FOCUS,
+        )
+    };
+    let edges = vec![
+        make(0, 1, edge_flag::bend(-2)),
+        make(0, 1, edge_flag::bend(-1)),
+        make(0, 1, edge_flag::bend(1)),
+        make(0, 1, edge_flag::bend(3)),
+        make(0, 0, edge_flag::LOOP | edge_flag::bend(0)),
+        make(1, 1, edge_flag::LOOP | edge_flag::bend(2)),
+    ];
+    let pos = [[-120.0f32, 60.0], [120.0, 40.0]];
+    let radii = [18.0f32, 9.0];
+    let mut scene = Scene {
+        version: 1,
+        radii: Arc::new(radii.to_vec()),
+        nodes: vec![NodeInstance {
+            id: 0,
+            color: pack_rgba([90, 90, 90], 255),
+            flags: node_flag::PINNED,
+        }],
+        ..Default::default()
+    };
+    scene.set_edges(edges.clone());
+    assert_eq!(scene.straight_edges, 0);
+    let params = FrameParams {
+        camera: Camera::at([0.0, 0.0], 1.0),
+        viewport: [400.0, 300.0],
+        pixels_per_point: 1.0,
+        edge_alpha: 1.0,
+        arrows: false,
+        theme: Theme::DARK,
+    };
+    let img = offscreen::render(&device, &queue, &scene, &pos, &params).unwrap();
+    let px = |x: f32, y: f32| {
+        let i = (((y + 150.0) as usize) * 400 + (x + 200.0) as usize) * 4;
+        img.rgba[i]
+    };
+    for e in &edges {
+        let (a, b) = (pos[e.src as usize], pos[e.dst as usize]);
+        let shape = EdgeShape::new(e, a, b, radii[e.src as usize]);
+        for t in [0.2, 0.35, 0.5, 0.65, 0.8] {
+            let [x, y] = shape.point(t);
+            assert!(px(x, y) > 200, "{shape:?} en {t}: {}", px(x, y));
+            assert!(shape.distance([x, y]) < 1.0);
+        }
+    }
+    // El nodo fijado lleva un punto central del color del acento.
+    assert!(px(-120.0, 60.0) > 200 && px(-110.0, 60.0) < 120);
 }

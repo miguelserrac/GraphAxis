@@ -201,6 +201,11 @@ impl SharedGraphState {
         // Con muchas aristas, la opacidad inicial baja para que se vea la densidad.
         self.style.edge_opacity =
             (0.45 * (3000.0 / graph.edge_count().max(1) as f32).sqrt()).clamp(0.05, 0.45);
+        // La física ajustada para otro grafo no sirve para este.
+        self.force = ForceParams {
+            kind: self.force.kind,
+            ..Default::default()
+        };
         self.source = source;
         self.mapping = mapping;
         self.filters = FilterState::default();

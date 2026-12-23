@@ -4,6 +4,7 @@
 //! (8 bytes por nodo); los sombreadores componen nodos y aristas a partir de él.
 
 pub mod camera;
+pub mod geometry;
 pub mod grid;
 pub mod offscreen;
 pub mod pipeline;

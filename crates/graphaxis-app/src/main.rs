@@ -2,11 +2,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod build;
 mod canvas;
 mod chart;
 mod dialogs;
+mod edit;
+mod editors;
 mod export;
 mod icons;
+mod interact;
 mod names;
 mod palette;
 mod panels;
