@@ -5,17 +5,23 @@
 
 pub mod bitset;
 pub mod cell;
+pub mod clip;
 pub mod columns;
+pub mod combine;
 pub mod datetime;
 pub mod demos;
 pub mod edit;
 pub mod error;
 pub mod filter;
+pub mod generate;
 pub mod graph;
 pub mod io;
 pub mod project;
+pub mod quick;
 pub mod rng;
+pub mod sheet;
 pub mod table;
+pub mod templates;
 pub mod topology;
 pub mod view;
 

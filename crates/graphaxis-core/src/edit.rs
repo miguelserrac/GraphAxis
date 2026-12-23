@@ -603,6 +603,24 @@ impl Edit {
         self.label_col.as_deref()
     }
 
+    pub fn category_col(&self) -> Option<&str> {
+        self.category_col.as_deref()
+    }
+
+    pub fn timestamp_col(&self) -> Option<&str> {
+        self.timestamp_col.as_deref()
+    }
+
+    /// Filas de aristas del lote, incluidas las borradas.
+    pub fn edge_rows(&self) -> u32 {
+        self.edges.len as u32
+    }
+
+    /// El grafo de partida no tenía nodos.
+    pub fn is_empty(&self) -> bool {
+        self.nodes.base == 0
+    }
+
     pub fn exists(&self, on: On, r: u32) -> bool {
         self.draft(on).alive(r)
     }
@@ -893,6 +911,15 @@ impl Edit {
             was: None,
         });
         Ok(())
+    }
+
+    /// Prepara una columna que viene de otros datos. `None` si su nombre está
+    /// reservado: el peso ya viaja en la arista y las métricas se recalculan.
+    pub fn adopt_column(&mut self, on: On, name: &str, ty: ColumnType) -> Option<bool> {
+        if self.column_type(on, name).is_some() {
+            return Some(false);
+        }
+        self.add_column(on, name, ty).ok().map(|()| true)
     }
 
     fn check_free(&self, on: On, name: &str) -> Result<()> {
