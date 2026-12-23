@@ -1,7 +1,7 @@
 cff-version: 1.2.0
 message: "Si utilizas GraphAxis en un trabajo, cítalo con estos datos."
 title: "GraphAxis"
-abstract: "Aplicación nativa de escritorio para analizar, auditar y visualizar grafos y redes complejas con aceleración por GPU."
+abstract: "Aplicación nativa de escritorio para crear, analizar, auditar y visualizar grafos y redes complejas con aceleración por GPU."
 type: software
 authors:
   - given-names: "Miguel"

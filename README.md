@@ -5,7 +5,7 @@
 <h1 align="center">GraphAxis</h1>
 
 <p align="center">
-  Análisis, auditoría y visualización de grafos en el escritorio, con aceleración por GPU.
+  Editor, análisis y visualización de grafos en el escritorio, con aceleración por GPU.
 </p>
 
 <p align="center">
@@ -18,13 +18,13 @@
 
 ![Ventana principal de GraphAxis](docs/graphaxis-dark.png)
 
-GraphAxis importa relaciones desde archivos o bases de datos, calcula métricas de
-red, busca patrones sospechosos y simula qué ocurre cuando falla una parte de la
-red. Es una aplicación nativa: funciona sin conexión, no incluye navegador
+GraphAxis crea grafos desde cero o los importa desde archivos y bases de datos,
+permite modificar cualquier dato, calcula métricas de red, busca patrones
+sospechosos y simula qué ocurre cuando falla una parte de la red. Es una aplicación nativa: funciona sin conexión, no incluye navegador
 embebido ni telemetría y los datos no salen del equipo.
 
-*GraphAxis is a native desktop application for graph analysis, auditing and
-visualization. The whole interface and its reports are available in English:
+*GraphAxis is a native desktop application for building, editing, analysing
+and visualizing graphs. The whole interface and its reports are available in English:
 click **ES** in the top bar to switch.*
 
 ## Instalación
@@ -44,6 +44,8 @@ confirmación la primera vez que se ejecutan.
 
 ## Primeros pasos
 
+**Con tus datos**
+
 1. Pulsa **Importar** o arrastra un archivo a la ventana.
 2. Revisa las columnas propuestas de origen, destino, peso y fecha. Si tienes una
    tabla de nodos, añádela en el mismo diálogo.
@@ -53,11 +55,43 @@ confirmación la primera vez que se ejecutan.
    verlo en el lienzo.
 5. Selecciona un nodo y pulsa **Simular caída de este nodo** para medir el impacto.
 
+**Desde cero**
+
+1. Pulsa **Nuevo** (`Ctrl+N`) y elige un proyecto vacío, una plantilla o un generador.
+2. Haz doble clic en el lienzo para crear un nodo y escribe su nombre.
+3. Con la herramienta de arista (`E`), arrastra de un nodo a otro.
+4. Edita el resto de los datos en el inspector o en la tabla. Todo se deshace con
+   `Ctrl+Z`.
+
 Los cuatro ejemplos del menú **Demos** permiten probarlo todo sin datos propios:
 fraude financiero, cadena de suministro, dependencias de software y una red
 sintética de 10 000 nodos.
 
 ## Funciones
+
+### Edición
+
+- Crear, mover, fijar, conectar, invertir, fusionar, duplicar, copiar, pegar y
+  borrar nodos y aristas en el lienzo, con menú contextual.
+- Inspector y tabla editables con validación por tipo, cambios en bloque, columnas
+  nuevas y pegado desde hojas de cálculo.
+- Un solo historial de deshacer y rehacer para datos y vista. El archivo importado
+  no se modifica nunca.
+- Los análisis anteriores a un cambio se marcan como desactualizados y se
+  recalculan con un clic.
+- Autoguardado y recuperación tras un cierre inesperado.
+
+### Construcción rápida
+
+- **Plantillas** con columnas ya definidas: flujo de dinero, cadena de suministro,
+  dependencias y red de contactos.
+- **Entrada por texto**: una relación por línea (`A -> B`, `A -- B`,
+  `A -> B : 12.5` o columnas separadas por coma o tabulador), con vista previa.
+- **Generadores** con semilla: camino, ciclo, estrella, completo, árbol, rejilla,
+  bipartito, Erdős–Rényi, Barabási–Albert, Watts–Strogatz y DAG por capas.
+- **Combinar** otro archivo con el proyecto por identificador, conservando,
+  actualizando o sumando pesos.
+- **Proyecto nuevo a partir de la selección.**
 
 ### Datos
 
@@ -66,7 +100,9 @@ sintética de 10 000 nodos.
 - Grafos dirigidos o no dirigidos. Las aristas paralelas se conservan, suman,
   promedian o reducen a su máximo.
 - Exporta nodos y aristas con sus métricas a CSV, el grafo a GraphML y GEXF, el
-  lienzo a PNG (1×, 2× o 4×) y un informe de auditoría en Markdown o HTML.
+  lienzo a PNG (1×, 2× o 4×) o SVG y un informe de auditoría en Markdown o HTML.
+- Compara el grafo con otro proyecto o archivo: lo añadido, eliminado y modificado
+  se resalta en el lienzo y se exporta a CSV.
 - Los proyectos `.graphaxis` guardan posiciones, estilo, filtros, hallazgos y
   simulación, además de la semilla y la huella SHA-256 de los datos.
 
@@ -87,15 +123,17 @@ aparece una línea temporal con ventana deslizante o acumulada.
 
 | Grupo | Algoritmos |
 | --- | --- |
-| Centralidad | PageRank, HITS, intermediación (Brandes), cercanía armónica, grado y fuerza, K-Core |
-| Estructura | Componentes débiles y fuertes, agrupamiento y triángulos, puntos de articulación y puentes |
+| Centralidad | PageRank, HITS, intermediación (Brandes), cercanía armónica, autovector, Katz, grado y fuerza, K-Core |
+| Estructura | Componentes débiles y fuertes, agrupamiento y triángulos, puntos de articulación y puentes, orden topológico, ruta crítica, árbol de expansión mínimo y máximo |
 | Comunidades | Louvain y Leiden con resolución configurable y modularidad Q |
 | Caminos | Camino más corto con o sin pesos y k alternativas |
 | Flujo | Flujo máximo y corte mínimo |
 
 Se ejecutan en segundo plano, muestran el progreso y pueden cancelarse. En grafos
 de más de 5000 nodos, la intermediación y la cercanía se estiman con una muestra
-de nodos; el tamaño de la muestra es configurable.
+de nodos; el tamaño de la muestra es configurable. Autovector y Katz avisan si no
+convergen, y el orden topológico y la ruta crítica señalan los ciclos que los
+impiden.
 
 ### Auditoría y resiliencia
 
@@ -114,24 +152,36 @@ de nodos; el tamaño de la muestra es configurable.
 Un hallazgo señala un patrón que conviene revisar. No demuestra por sí solo una
 irregularidad.
 
+### Apariencia
+
+Temas oscuro y claro, en español e inglés. La interfaz es monocromática y el color
+de acento se elige en **Ajustes → Apariencia**, con seis muestras o un color libre.
+
 ## Atajos
 
 | Atajo | Acción |
 | --- | --- |
 | `Ctrl+K` | Buscar un nodo o ejecutar una acción |
+| `Ctrl+N` | Proyecto nuevo |
 | `Ctrl+I` | Importar datos |
 | `Ctrl+O` | Abrir proyecto |
 | `Ctrl+S` / `Ctrl+Mayús+S` | Guardar / guardar como |
 | `Ctrl+E` | Exportar |
 | `Ctrl+Z` / `Ctrl+Y` | Deshacer / rehacer |
+| `V` / `N` / `E` | Seleccionar / añadir nodo / añadir arista |
+| `T` | Entrada rápida por texto |
+| `Supr` | Borrar los datos seleccionados |
+| `Ctrl+A` | Seleccionar todo |
+| `Ctrl+C` / `Ctrl+X` / `Ctrl+V` / `Ctrl+D` | Copiar / cortar / pegar / duplicar |
 | `Espacio` | Pausar o reanudar la física |
 | `F` | Encuadrar todo |
-| `Esc` | Quitar selección y resaltado |
+| `Esc` | Cancelar o quitar selección y resaltado |
+| Doble clic | Crear un nodo en el vacío, centrar un nodo o editar una celda |
 | Rueda | Zoom en el cursor |
-| Arrastrar | Desplazar la vista |
+| Arrastrar | Desplazar la vista o mover un nodo |
 | `Mayús` + clic | Añadir a la selección |
 | `Mayús` + arrastrar | Seleccionar un área |
-| Clic derecho | Acciones del nodo |
+| Clic derecho | Acciones del nodo, la arista o el lienzo |
 
 ## Servidor MCP
 
@@ -171,6 +221,12 @@ Las respuestas están paginadas y resumidas para no devolver nunca el grafo
 completo. Las acciones que cambian la vista se anuncian sobre el lienzo, quedan en
 la pestaña **Registro MCP** y se deshacen con `Ctrl+Z`.
 
+Las herramientas marcadas con ✎ cambian datos o escriben archivos. Solo funcionan
+si activas **Permitir que los clientes MCP modifiquen datos** en el diálogo de
+conexión, que está desactivado por defecto. Cada lote se aplica entero o no se
+aplica. Las que sustituyen el proyecto lo rechazan si hay cambios sin guardar,
+salvo con `discard_changes`, que antes guarda una copia de recuperación.
+
 | Herramienta | Función |
 | --- | --- |
 | `get_graph_summary` | Resumen del grafo y sus columnas |
@@ -181,6 +237,7 @@ la pestaña **Registro MCP** y se deshacen con `Ctrl+Z`.
 | `get_ego_network` | Red de vecinos hasta una distancia |
 | `run_centrality` | Calcula una centralidad |
 | `detect_communities` | Detecta comunidades |
+| `run_structure_analysis` | Orden topológico, ruta crítica o árbol de expansión |
 | `find_shortest_path` | Caminos más cortos |
 | `compute_max_flow` | Flujo máximo y corte mínimo |
 | `find_critical_points` | Puntos de articulación y puentes |
@@ -188,10 +245,19 @@ la pestaña **Registro MCP** y se deshacen con `Ctrl+Z`.
 | `detect_anomalies` | Nodos de paso, intermediarios y atípicos |
 | `simulate_node_removal` | Impacto de eliminar nodos o aristas |
 | `run_resilience_curve` | Curvas de percolación |
+| `compare_graphs` | Compara con otro proyecto o archivo |
 | `focus_subgraph` | Resalta y encuadra un subgrafo |
 | `isolate_subgraph` | Muestra solo una parte del grafo |
 | `style_and_filter` | Colores, tamaños, layout y filtros |
 | `reset_view` | Restablece la vista |
+| `create_project` ✎ | Proyecto nuevo, vacío o desde una plantilla |
+| `add_nodes` ✎, `add_edges` ✎ | Añaden nodos y aristas por lotes |
+| `update_elements` ✎ | Modifica, renombra, invierte o fusiona |
+| `delete_elements` ✎ | Borra nodos y aristas de los datos |
+| `manage_columns` ✎ | Añade, renombra, borra y convierte columnas |
+| `generate_graph` ✎ | Genera un grafo con semilla |
+| `undo` ✎ | Deshace los últimos pasos |
+| `save_project` ✎ | Guarda el proyecto, el lienzo en SVG o la comparación en CSV |
 
 ## Compilar desde el código
 
@@ -210,7 +276,7 @@ Los ejecutables quedan en `target\release`. Para generar el instalador, copia
 
 | Crate | Contenido |
 | --- | --- |
-| `graphaxis-core` | Topología CSR, tablas, máscaras, importación, exportación y proyectos |
+| `graphaxis-core` | Topología CSR, tablas, edición reversible, generadores, importación, exportación y proyectos |
 | `graphaxis-layout` | Motores de layout |
 | `graphaxis-algo` | Métricas, comunidades, flujo, auditoría, resiliencia e informes |
 | `graphaxis-render` | Dibujo con `wgpu`, cámara, selección e imágenes |

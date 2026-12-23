@@ -328,6 +328,8 @@ pub struct App {
     pub memory: (Instant, usize),
     pub gpu: egui_wgpu::RenderState,
     pub backend: String,
+    /// Último título enviado a la ventana; enviarlo obliga a repintar.
+    window_title: String,
     pub icon: egui::TextureHandle,
     quitting: bool,
 }
@@ -452,6 +454,7 @@ impl App {
             memory: (Instant::now(), 0),
             gpu,
             backend: backend.into(),
+            window_title: String::new(),
             icon,
             quitting: false,
             ctx,
@@ -844,11 +847,12 @@ impl App {
         max: f32,
     ) {
         let bottom = if s.timeline.is_some() { 108.0 } else { 52.0 };
-        let height = (self.canvas[1] - bottom).max(80.0);
+        let top = 44.0;
+        let height = (self.canvas[1] - bottom - top).max(80.0);
         self.camera
             .frame(a, b, [self.canvas[0] * fill, height * fill], max);
         let (mut c, z) = self.camera.target();
-        c[1] += bottom * 0.5 / z;
+        c[1] += (bottom - top) * 0.5 / z;
         self.camera.fly_to(c, z);
     }
 
@@ -1020,6 +1024,8 @@ impl App {
         self.editing.forget();
         self.options.clear();
         self.recalc = Recalc::default();
+        // Los avisos del proyecto anterior dejan de tener sentido.
+        self.notices.retain(|n| n.at.elapsed().as_millis() < 500);
         self.new_filter = None;
         self.forms.radial_metric = metric::DEGREE.into();
         self.engine = None;
@@ -1267,6 +1273,7 @@ impl App {
     }
 
     pub fn exec(&mut self, s: &mut SharedGraphState, c: Cmd) {
+        self.ctx.request_repaint();
         // Sustituir el grafo descarta el trabajo: se pide confirmación.
         let replaces = matches!(
             c,
@@ -1582,8 +1589,9 @@ impl App {
             self.saved_settings = self.settings.clone();
         }
         let title = self.title(s);
-        if ctx.input(|i| i.viewport().title.as_deref() != Some(title.as_str())) {
-            ctx.send_viewport_cmd(ViewportCommand::Title(title));
+        if self.window_title != title {
+            ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
+            self.window_title = title;
         }
         if ctx.input(|i| i.viewport().close_requested()) && s.dirty && !self.quitting {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
@@ -1885,6 +1893,10 @@ impl eframe::App for App {
         self.run_queue(s);
         self.show_dialogs(s);
         self.show_palette(s);
+        // Lo cambiado por los paneles llega a la escena en el fotograma siguiente.
+        if s.version != self.scene_key.0 {
+            ui.ctx().request_repaint();
+        }
     }
 
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {

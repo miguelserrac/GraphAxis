@@ -557,6 +557,9 @@ impl App {
                 (_, None) => 70.0,
                 _ => 104.0,
             };
+        let undo_text = l.t("Deshacer", "Undo");
+        let font = FontId::proportional(12.5);
+        let undo_width = elide(ui, undo_text, font, t.text, 200.0).size().x + 48.0;
         for (i, n) in self.notices.iter().enumerate() {
             let g = elide(
                 ui,
@@ -565,7 +568,8 @@ impl App {
                 t.text,
                 (rect.width() - 190.0).max(80.0),
             );
-            let extra = if n.undo { 172.0 } else { 58.0 };
+            let can_undo = n.undo && s.history.can_undo();
+            let extra = if can_undo { 58.0 + undo_width } else { 58.0 };
             let area =
                 Rect::from_center_size(pos2(rect.center().x, y), vec2(g.size().x + extra, 32.0));
             Self::floating(ui, area, &format!("notice{i}"), |ui| {
@@ -582,8 +586,8 @@ impl App {
                 ui.painter()
                     .galley(r.min + vec2(2.0, 0.0), g.clone(), t.text);
                 resp.on_hover_text(&n.text);
-                if n.undo && s.history.can_undo() {
-                    undo |= Btn::new(l.t("Deshacer", "Undo"))
+                if can_undo {
+                    undo |= Btn::new(undo_text)
                         .with(Icon::Undo)
                         .kind(Kind::Ghost)
                         .height(24.0)

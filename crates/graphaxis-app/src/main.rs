@@ -39,6 +39,23 @@ fn load_png(bytes: &[u8]) -> Option<egui::IconData> {
     )
 }
 
+/// API gráfica nativa si hay una tarjeta que la admita. Probarlas todas carga
+/// en memoria un controlador por cada una, y solo se usa el de la elegida.
+fn native_backend() -> Option<wgpu::Backends> {
+    let native = if cfg!(windows) {
+        wgpu::Backends::DX12
+    } else if cfg!(target_os = "macos") {
+        wgpu::Backends::METAL
+    } else {
+        wgpu::Backends::VULKAN
+    };
+    let mut d = wgpu::InstanceDescriptor::new_without_display_handle();
+    d.backends = native;
+    let found = pollster::block_on(wgpu::Instance::new(d).enumerate_adapters(native));
+    let real = |a: &wgpu::Adapter| a.get_info().device_type != wgpu::DeviceType::Cpu;
+    found.iter().any(real).then_some(native)
+}
+
 fn options() -> eframe::NativeOptions {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("GraphAxis")
@@ -51,6 +68,11 @@ fn options() -> eframe::NativeOptions {
     }
     let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
     setup.power_preference = wgpu::PowerPreference::HighPerformance;
+    if wgpu::Backends::from_env().is_none() {
+        if let Some(b) = native_backend() {
+            setup.instance_descriptor.backends = b;
+        }
+    }
     // Los límites reales del adaptador permiten buffers grandes y, en OpenGL,
     // los buffers de almacenamiento que usa el sombreador de vértices.
     setup.device_descriptor = Arc::new(|adapter| wgpu::DeviceDescriptor {

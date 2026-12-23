@@ -1765,6 +1765,7 @@ dependencies = [
  "memory-stats",
  "parking_lot",
  "png",
+ "pollster 1.0.3",
  "quick-xml",
  "rfd",
  "serde",

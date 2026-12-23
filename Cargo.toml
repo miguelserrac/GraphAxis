@@ -47,6 +47,7 @@ ureq = { version = "3", default-features = false }
 png = "0.18"
 rfd = "0.18"
 memory-stats = "1"
+pollster = "1"
 tempfile = "3"
 
 [profile.release]

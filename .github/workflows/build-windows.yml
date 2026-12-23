@@ -41,6 +41,19 @@ jobs:
       - name: Build
         run: cargo build --release --workspace
 
+      - name: Smoke test
+        # No bloquea una publicación: el equipo de CI no tiene tarjeta gráfica.
+        continue-on-error: ${{ github.event_name == 'release' }}
+        run: ./.github/scripts/smoke.ps1
+
+      - name: Upload smoke test
+        if: always() && github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke
+          if-no-files-found: ignore
+          path: smoke
+
       - name: Prepare files
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null

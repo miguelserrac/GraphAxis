@@ -33,6 +33,7 @@ parking_lot.workspace = true
 png.workspace = true
 rfd.workspace = true
 memory-stats.workspace = true
+pollster.workspace = true
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"

@@ -29,10 +29,13 @@ el proyecto usa [versionado semántico](https://semver.org/lang/es/).
 - Un proyecto editado guarda siempre sus datos. El archivo importado no se toca nunca.
 - Interfaz monocromática en los temas claro y oscuro. El verde queda para el icono, el instalador y el README.
 - Los botones de caída pasan a ser de contorno; rojo y ámbar se reservan para alertas y hallazgos.
+- Al arrancar se prueba primero la API gráfica nativa, sin cargar en memoria los controladores de las demás.
+- El encuadre deja libre la barra de edición.
 - El panel izquierdo ya no se ensancha solo al abrir la pestaña Datos.
 
 ### Corregido
 
+- La ventana ya no se redibuja sin descanso cuando no hay cambios en pantalla.
 - `load_demo_graph` e `import_graph` ya no sustituyen en silencio un proyecto con cambios sin guardar. Con `discard_changes` guardan antes una copia de recuperación.
 
 ## [0.1.0] - 2026-12-22

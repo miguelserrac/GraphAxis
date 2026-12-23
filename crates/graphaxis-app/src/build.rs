@@ -874,10 +874,7 @@ impl App {
                                     names::edges(c.info.edges, l)
                                 );
                                 if c.info.discarded {
-                                    text += l.t(
-                                        " · sustituido por un cliente MCP",
-                                        " · replaced by an MCP client",
-                                    );
+                                    text += l.t(" · sustituido por MCP", " · replaced through MCP");
                                 }
                                 ui.add(
                                     egui::Label::new(RichText::new(text).size(11.0).color(t.text2))
