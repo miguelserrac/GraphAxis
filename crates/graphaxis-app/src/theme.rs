@@ -11,8 +11,9 @@ const fn hex(c: u32) -> Color32 {
 }
 
 /// Colores semánticos del tema activo.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tokens {
+    pub dark: bool,
     pub canvas: Color32,
     pub panel: Color32,
     pub card: Color32,
@@ -21,83 +22,182 @@ pub struct Tokens {
     pub text: Color32,
     pub text2: Color32,
     pub muted: Color32,
-    /// Acento sólido de botones principales.
+    /// Acento sólido de botones principales y su texto.
     pub solid: Color32,
     pub solid_hover: Color32,
-    /// Acento luminoso para trazos y texto.
+    pub on_solid: Color32,
+    /// Acento para trazos, tiradores y selección del lienzo.
     pub accent: Color32,
+    /// Acento legible como texto pequeño.
+    pub accent_text: Color32,
+    /// Fondo de lo seleccionado o activo.
     pub selection: Color32,
 }
 
+/// Color de acento elegido por el usuario; `None` es el monocromo.
+pub type Accent = Option<[u8; 3]>;
+
+/// Acentos predefinidos: nombre en español, en inglés y color.
+pub const ACCENTS: [(&str, &str, Accent); 6] = [
+    ("Monocromo", "Monochrome", None),
+    ("Verde bosque", "Forest green", Some([0x2B, 0x8A, 0x6B])),
+    ("Pizarra", "Slate", Some([0x5B, 0x7F, 0xA3])),
+    ("Azul petróleo", "Petrol blue", Some([0x1F, 0x6F, 0x8B])),
+    ("Ocre", "Ochre", Some([0xB0, 0x85, 0x3A])),
+    ("Ciruela", "Plum", Some([0x86, 0x58, 0x8E])),
+];
+
+/// Rojo y ámbar reservados para alertas y hallazgos.
 pub const ALERT: Color32 = hex(0xB04A48);
 pub const WARN: Color32 = hex(0xA8803B);
-pub const ON_SOLID: Color32 = hex(0xE8F2EE);
+
+/// Contraste mínimo del texto y de los trazos con su fondo (WCAG AA).
+const TEXT: f32 = 4.5;
+const SHAPE: f32 = 3.0;
+
+fn luminance(c: Color32) -> f32 {
+    let f = |v: u8| {
+        let v = f32::from(v) / 255.0;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * f(c.r()) + 0.7152 * f(c.g()) + 0.0722 * f(c.b())
+}
+
+pub fn contrast(a: Color32, b: Color32) -> f32 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+fn mix(a: Color32, b: Color32, k: f32) -> Color32 {
+    let f = |x: u8, y: u8| (f32::from(x) * (1.0 - k) + f32::from(y) * k).round() as u8;
+    Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
+}
+
+/// Acerca `c` a `towards` lo justo para alcanzar `min` sobre todos los fondos.
+fn readable(c: Color32, towards: Color32, backs: &[Color32], min: f32) -> Color32 {
+    (0..=20)
+        .map(|i| mix(c, towards, i as f32 / 20.0))
+        .find(|x| backs.iter().all(|b| contrast(*x, *b) >= min))
+        .unwrap_or(towards)
+}
 
 impl Tokens {
-    pub const DARK: Self = Self {
-        canvas: hex(0x0B0D10),
-        panel: hex(0x111418),
-        card: hex(0x171B21),
-        hover: hex(0x1E242C),
-        border: hex(0x232A33),
-        text: hex(0xE6EAF0),
-        text2: hex(0x929CA8),
-        muted: hex(0x5F6A77),
-        solid: hex(0x0F4F3C),
-        solid_hover: hex(0x15634C),
-        accent: hex(0x2B8A6B),
-        selection: hex(0x16382E),
-    };
-    pub const LIGHT: Self = Self {
-        canvas: hex(0xF3F5F7),
-        panel: hex(0xFFFFFF),
-        card: hex(0xF8F9FB),
-        hover: hex(0xEDF1F4),
-        border: hex(0xD9DFE7),
-        text: hex(0x141920),
-        text2: hex(0x515C6B),
-        muted: hex(0x86909D),
-        solid: hex(0x0F4F3C),
-        solid_hover: hex(0x15634C),
-        accent: hex(0x0F4F3C),
-        selection: hex(0xD6E8E1),
-    };
-
-    pub fn get(dark: bool) -> Self {
+    const fn neutral(dark: bool) -> Self {
+        let none = Color32::TRANSPARENT;
         if dark {
-            Self::DARK
+            Self {
+                dark,
+                canvas: hex(0x0B0D10),
+                panel: hex(0x111418),
+                card: hex(0x171B21),
+                hover: hex(0x1E242C),
+                border: hex(0x232A33),
+                text: hex(0xE6EAF0),
+                text2: hex(0x929CA8),
+                muted: hex(0x74808D),
+                solid: none,
+                solid_hover: none,
+                on_solid: none,
+                accent: none,
+                accent_text: none,
+                selection: none,
+            }
         } else {
-            Self::LIGHT
+            Self {
+                dark,
+                canvas: hex(0xF3F5F7),
+                panel: hex(0xFFFFFF),
+                card: hex(0xF8F9FB),
+                hover: hex(0xEDF1F4),
+                border: hex(0xD9DFE7),
+                text: hex(0x141920),
+                text2: hex(0x515C6B),
+                muted: hex(0x6E7885),
+                solid: none,
+                solid_hover: none,
+                on_solid: none,
+                accent: none,
+                accent_text: none,
+                selection: none,
+            }
         }
     }
 
+    /// Deriva todos los colores del tema a partir del acento.
+    pub fn new(dark: bool, accent: Accent) -> Self {
+        let mut t = Self::neutral(dark);
+        let base = accent.map_or(t.text, |[r, g, b]| Color32::from_rgb(r, g, b));
+        let end = if dark { Color32::WHITE } else { Color32::BLACK };
+        t.solid = base;
+        // Entre blanco y negro siempre hay uno con 4,5:1; se prefieren los del tema.
+        t.on_solid = [Color32::WHITE, hex(0x141920)]
+            .into_iter()
+            .filter(|c| contrast(*c, base) >= TEXT)
+            .max_by(|a, b| contrast(*a, base).total_cmp(&contrast(*b, base)))
+            .unwrap_or(if contrast(Color32::WHITE, base) >= TEXT {
+                Color32::WHITE
+            } else {
+                Color32::BLACK
+            });
+        // Al pasar el cursor el botón se aleja del color de su texto.
+        let away = if luminance(t.on_solid) > luminance(base) {
+            Color32::BLACK
+        } else {
+            Color32::WHITE
+        };
+        t.solid_hover = mix(base, away, 0.16);
+        if t.solid_hover == base || contrast(t.solid_hover, base) < 1.04 {
+            let back = if away == Color32::BLACK {
+                Color32::WHITE
+            } else {
+                Color32::BLACK
+            };
+            t.solid_hover = mix(base, back, 0.12);
+        }
+        t.accent = readable(base, end, &[t.canvas, t.panel, t.card, t.hover], SHAPE);
+        // Un gris neutro en monocromo y un matiz tenue del acento en los demás.
+        let tint = if accent.is_none() { 0.15 } else { 0.24 };
+        t.selection = (0..=10)
+            .map(|i| mix(t.panel, t.accent, tint * (1.0 - i as f32 / 10.0)))
+            .find(|s| contrast(t.text, *s) >= 7.0)
+            .unwrap_or(t.panel);
+        let backs = [t.canvas, t.panel, t.card, t.hover, t.selection];
+        t.accent_text = readable(t.accent, end, &backs, TEXT);
+        t
+    }
+
+    fn key() -> egui::Id {
+        egui::Id::unique("graphaxis-tokens")
+    }
+
+    /// Colores vigentes en la interfaz. [`install`] es su único origen.
     pub fn of(ui: &egui::Ui) -> Self {
-        Self::get(ui.visuals().dark_mode)
+        Self::current(ui.ctx(), ui.visuals().dark_mode)
+    }
+
+    pub fn current(ctx: &Context, dark: bool) -> Self {
+        let pair: Option<[Self; 2]> = ctx.data(|d| d.get_temp(Self::key()));
+        pair.map_or_else(|| Self::new(dark, None), |p| p[usize::from(dark)])
     }
 
     /// Rojo sobrio legible sobre el fondo del tema.
     pub fn alert_text(&self) -> Color32 {
-        if self.canvas == Self::DARK.canvas {
-            hex(0xD27A77)
+        if self.dark {
+            hex(0xD98A87)
         } else {
-            ALERT
+            hex(0xA43F3D)
         }
     }
 
     pub fn warn_text(&self) -> Color32 {
-        if self.canvas == Self::DARK.canvas {
+        if self.dark {
             hex(0xC9A25E)
         } else {
-            hex(0x84632A)
-        }
-    }
-
-    /// Acento legible como texto pequeño.
-    pub fn accent_text(&self) -> Color32 {
-        if self.canvas == Self::DARK.canvas {
-            hex(0x55B594)
-        } else {
-            self.accent
+            hex(0x7A5A22)
         }
     }
 }
@@ -179,12 +279,19 @@ pub fn fonts() -> FontDefinitions {
     f
 }
 
-/// Registra tipografías y estilos de ambos temas.
-pub fn install(ctx: &Context) {
+/// Registra tipografías, colores y estilos de ambos temas.
+pub fn install(ctx: &Context, accent: Accent) {
     ctx.set_fonts(fonts());
+    set_accent(ctx, accent);
+}
+
+/// Aplica el acento a todos los controles.
+pub fn set_accent(ctx: &Context, accent: Accent) {
+    let pair = [Tokens::new(false, accent), Tokens::new(true, accent)];
+    ctx.data_mut(|d| d.insert_temp(Tokens::key(), pair));
     for (theme, dark) in [(Theme::Dark, true), (Theme::Light, false)] {
         ctx.style_mut_of(theme, |s| {
-            s.visuals = visuals(dark);
+            s.visuals = visuals(&pair[usize::from(dark)]);
             let ui = FontFamily::Proportional;
             s.text_styles = [
                 (TextStyle::Small, FontId::new(11.0, ui.clone())),
@@ -228,8 +335,8 @@ pub fn install(ctx: &Context) {
     }
 }
 
-fn visuals(dark: bool) -> Visuals {
-    let t = Tokens::get(dark);
+fn visuals(t: &Tokens) -> Visuals {
+    let dark = t.dark;
     let mut v = if dark {
         Visuals::dark()
     } else {
@@ -252,7 +359,7 @@ fn visuals(dark: bool) -> Visuals {
     v.text_edit_bg_color = Some(t.card);
     v.faint_bg_color = t.card;
     v.code.bg_color = t.card;
-    v.hyperlink_color = t.accent_text();
+    v.hyperlink_color = t.accent_text;
     v.warn_fg_color = t.warn_text();
     v.error_fg_color = t.alert_text();
     v.weak_text_color = Some(t.text2);
@@ -281,4 +388,57 @@ fn visuals(dark: bool) -> Visuals {
     // Carril y tirador de los deslizadores.
     v.widgets.inactive.bg_fill = t.border;
     v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_accent_is_readable_in_both_themes() {
+        let mut list: Vec<Accent> = ACCENTS.iter().map(|a| a.2).collect();
+        for r in (0..=255u8).step_by(51) {
+            for g in (0..=255u8).step_by(51) {
+                for b in (0..=255u8).step_by(51) {
+                    list.push(Some([r, g, b]));
+                }
+            }
+        }
+        for a in list {
+            for dark in [true, false] {
+                let t = Tokens::new(dark, a);
+                let at = |x, y, min: f32, what: &str| {
+                    assert!(
+                        contrast(x, y) >= min,
+                        "{what} {a:?} dark={dark}: {}",
+                        contrast(x, y)
+                    );
+                };
+                at(t.on_solid, t.solid, 4.5, "botón");
+                at(t.on_solid, t.solid_hover, 4.5, "botón activo");
+                for back in [t.panel, t.card, t.hover, t.selection] {
+                    at(t.accent_text, back, 4.5, "acento");
+                    at(t.text, back, 4.5, "texto");
+                }
+                at(t.accent, t.canvas, 3.0, "trazo");
+                for back in [t.panel, t.card] {
+                    at(t.text2, back, 4.5, "texto secundario");
+                    at(t.alert_text(), back, 4.5, "alerta");
+                    at(t.warn_text(), back, 4.5, "aviso");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn monochrome_uses_the_requested_colors() {
+        let (d, l) = (Tokens::new(true, None), Tokens::new(false, None));
+        assert_eq!((d.solid, l.solid), (hex(0xE6EAF0), hex(0x141920)));
+        assert_eq!((d.on_solid, l.on_solid), (hex(0x141920), Color32::WHITE));
+        for t in [d, l] {
+            let s = t.selection;
+            let (lo, hi) = (s.r().min(s.g()).min(s.b()), s.r().max(s.g()).max(s.b()));
+            assert!(hi - lo < 12, "selección neutra: {s:?}");
+        }
+    }
 }

@@ -4,7 +4,7 @@ use crate::{
     app::{App, Cmd},
     icons::{self, Icon},
     names,
-    theme::{self, Tokens, ALERT},
+    theme::{self, Tokens},
     widgets::{elide, Btn, Kind},
 };
 use egui::{
@@ -225,10 +225,10 @@ impl App {
             .map_or(self.mcp.port, |s| s.addr().port());
         let (dot, state) = match (&self.server, &self.server_error) {
             (Some(_), _) => (
-                t.accent_text(),
+                t.accent_text,
                 l.t("Servidor MCP activo", "MCP server running").to_owned(),
             ),
-            (None, Some(e)) => (ALERT, e.clone()),
+            (None, Some(e)) => (t.alert_text(), e.clone()),
             (None, None) => (
                 t.muted,
                 l.t("Servidor MCP desactivado", "MCP server disabled")

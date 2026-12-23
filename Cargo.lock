@@ -1740,7 +1740,7 @@ dependencies = [
 
 [[package]]
 name = "graphaxis-algo"
-version = "1.0.0"
+version = "0.2.0"
 dependencies = [
  "graphaxis-core",
  "rayon",
@@ -1749,7 +1749,7 @@ dependencies = [
 
 [[package]]
 name = "graphaxis-app"
-version = "1.0.0"
+version = "0.2.0"
 dependencies = [
  "crossbeam-channel",
  "eframe",
@@ -1774,7 +1774,7 @@ dependencies = [
 
 [[package]]
 name = "graphaxis-core"
-version = "1.0.0"
+version = "0.2.0"
 dependencies = [
  "arrow-array",
  "arrow-cast",
@@ -1792,7 +1792,7 @@ dependencies = [
 
 [[package]]
 name = "graphaxis-layout"
-version = "1.0.0"
+version = "0.2.0"
 dependencies = [
  "crossbeam-channel",
  "graphaxis-core",
@@ -1802,7 +1802,7 @@ dependencies = [
 
 [[package]]
 name = "graphaxis-mcp"
-version = "1.0.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "crossbeam-channel",
@@ -1819,7 +1819,7 @@ dependencies = [
 
 [[package]]
 name = "graphaxis-render"
-version = "1.0.0"
+version = "0.2.0"
 dependencies = [
  "bytemuck",
  "egui",

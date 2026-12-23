@@ -794,6 +794,7 @@ fn reports_include_every_section() {
             findings: &findings,
             impact: Some(&imp),
             curves: &curves,
+            accent: [0x14, 0x19, 0x20],
             top: 10,
         };
         let (md, html) = (report::markdown(&r), report::html(&r));

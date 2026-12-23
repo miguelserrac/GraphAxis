@@ -1,0 +1,102 @@
+{
+  "demo.graphaxis": {
+    "nodes": 800,
+    "edges": 3010,
+    "directed": true,
+    "hash": "efd4e05294f9dd8b0aa92d8ec30befbc344913db28468bde2f42fd4b027b4c41",
+    "node_columns": [
+      "label:text",
+      "category:text",
+      "country:text",
+      "degree:int"
+    ],
+    "edge_columns": [
+      "timestamp:timestamp",
+      "concept:text"
+    ],
+    "findings": 0,
+    "dropped_nodes": 0,
+    "dropped_edges": 0,
+    "visible_nodes": 800,
+    "visible_edges": 3010
+  },
+  "demo-auditada.graphaxis": {
+    "nodes": 420,
+    "edges": 1400,
+    "directed": true,
+    "hash": "fabd33af650ff5ca3c272555e655b4a4b842f7f9256d28b392dff498f0a9b30a",
+    "node_columns": [
+      "label:text",
+      "category:text",
+      "region:text",
+      "degree:int",
+      "pagerank:float",
+      "community:int",
+      "articulation:bool"
+    ],
+    "edge_columns": [
+      "timestamp:timestamp",
+      "mode:text",
+      "cost:float",
+      "bridge:bool",
+      "flow:float",
+      "min_cut:bool"
+    ],
+    "findings": 103,
+    "dropped_nodes": 3,
+    "dropped_edges": 1,
+    "visible_nodes": 110,
+    "visible_edges": 1400
+  },
+  "importado.graphaxis": {
+    "nodes": 9,
+    "edges": 12,
+    "directed": true,
+    "hash": "5822043bc5a1e2ef0725897039a637d631b78977064bef42ba5308bd823ad054",
+    "node_columns": [
+      "nombre:text",
+      "tipo:text",
+      "activa:bool",
+      "saldo:float",
+      "nivel:int",
+      "degree:int",
+      "betweenness:float",
+      "component_weak:int",
+      "component_strong:int"
+    ],
+    "edge_columns": [
+      "importe:float",
+      "fecha:timestamp",
+      "concepto:text"
+    ],
+    "findings": 3,
+    "dropped_nodes": 1,
+    "dropped_edges": 2,
+    "visible_nodes": 8,
+    "visible_edges": 7
+  },
+  "enlazado.graphaxis": {
+    "nodes": 9,
+    "edges": 12,
+    "directed": true,
+    "hash": "5822043bc5a1e2ef0725897039a637d631b78977064bef42ba5308bd823ad054",
+    "node_columns": [
+      "nombre:text",
+      "tipo:text",
+      "activa:bool",
+      "saldo:float",
+      "nivel:int",
+      "degree:int"
+    ],
+    "edge_columns": [
+      "importe:float",
+      "fecha:timestamp",
+      "concepto:text"
+    ],
+    "findings": 0,
+    "dropped_nodes": 1,
+    "dropped_edges": 0,
+    "visible_nodes": 9,
+    "visible_edges": 12
+  }
+}

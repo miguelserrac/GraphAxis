@@ -214,7 +214,8 @@ impl App {
                                     .hint_text(l.t("Buscar en la tabla", "Search table"))
                                     .desired_width(180.0),
                             );
-                            ui.checkbox(
+                            widgets::check(
+                                ui,
                                 &mut self.table.active_only,
                                 l.t("Solo activos", "Active only"),
                             );
@@ -285,7 +286,7 @@ impl App {
                 ui.painter(),
                 i,
                 if asc { Icon::Up } else { Icon::Down },
-                t.accent_text(),
+                t.accent_text,
             );
         }
         if resp.on_hover_text(text).clicked() {
@@ -568,7 +569,7 @@ impl App {
                     row.col(|ui| text(ui, &e.millis.to_string(), true, true, false));
                     row.col(|ui| {
                         let (icon, c) = if e.ok {
-                            (Icon::Check, t.accent_text())
+                            (Icon::Check, t.accent_text)
                         } else {
                             (Icon::Close, t.alert_text())
                         };

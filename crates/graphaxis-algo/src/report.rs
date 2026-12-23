@@ -27,6 +27,8 @@ pub struct ReportInput<'a> {
     pub impact: Option<&'a Impact>,
     pub curves: &'a [Curve],
     pub top: usize,
+    /// Color de acento de la interfaz para el título del informe HTML.
+    pub accent: [u8; 3],
 }
 
 enum Block {
@@ -380,11 +382,11 @@ fn build(r: &ReportInput<'_>) -> Vec<Block> {
 /// Colores de trazo por estrategia, compartidos con la interfaz.
 pub fn strategy_color(s: Strategy) -> [u8; 3] {
     match s {
-        Strategy::Degree => [0xB0, 0x4A, 0x48],
-        Strategy::Betweenness => [0xA8, 0x80, 0x3B],
-        Strategy::PageRank => [0x4A, 0x6B, 0x8A],
-        Strategy::Articulation => [0x6E, 0x55, 0x7A],
-        Strategy::Random => [0x2B, 0x8A, 0x6B],
+        Strategy::Degree => [0x4A, 0x7B, 0xA6],
+        Strategy::Betweenness => [0x9A, 0x7B, 0x4F],
+        Strategy::PageRank => [0x7E, 0x62, 0x96],
+        Strategy::Articulation => [0xA3, 0x70, 0x8A],
+        Strategy::Random => [0x77, 0x84, 0x92],
     }
 }
 
@@ -500,7 +502,7 @@ fn html_esc(s: &str) -> String {
 
 const CSS: &str = "body{font:15px/1.55 'Segoe UI',system-ui,sans-serif;color:#141920;background:#F3F5F7;margin:0}\
 main{max-width:960px;margin:32px auto;background:#fff;border:1px solid #D9DFE7;border-radius:6px;padding:32px 40px}\
-h1{font-size:24px;color:#0F4F3C;margin:0 0 8px}h2{font-size:18px;margin:32px 0 8px;padding-top:16px;border-top:1px solid #D9DFE7}\
+h1{font-size:24px;color:var(--accent);margin:0 0 8px}h2{font-size:18px;margin:32px 0 8px;padding-top:16px;border-top:1px solid #D9DFE7}\
 h3{font-size:15px;margin:20px 0 6px;color:#515C6B}p{color:#515C6B;overflow-wrap:anywhere}\
 table{border-collapse:collapse;width:100%;font-size:13px;font-variant-numeric:tabular-nums}\
 th,td{text-align:left;padding:6px 10px;border-bottom:1px solid #D9DFE7;overflow-wrap:anywhere}th{color:#515C6B;font-weight:600}\
@@ -508,10 +510,11 @@ svg{width:100%;height:auto;margin:8px 0}";
 
 pub fn html(r: &ReportInput<'_>) -> String {
     let title = html_esc(&r.graph.name);
+    let [ar, ag, ab] = r.accent;
     let mut o = format!(
         "<!DOCTYPE html>\n<html lang=\"{}\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width\"><title>{title} — GraphAxis</title>\
-         <style>{CSS}</style></head><body><main>\n",
+         <style>:root{{--accent:#{ar:02X}{ag:02X}{ab:02X}}}{CSS}</style></head><body><main>\n",
         r.lang.t("es", "en")
     );
     for b in build(r) {

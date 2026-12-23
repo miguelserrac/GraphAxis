@@ -2,7 +2,7 @@
 
 use crate::{
     icons::{self, Icon},
-    theme::{self, Tokens, ALERT, ON_SOLID, RADIUS},
+    theme::{self, Tokens, ALERT, RADIUS},
 };
 use egui::{
     pos2, vec2, Align2, Color32, CornerRadius, FontId, Frame, Margin, Rect, Response, RichText,
@@ -14,6 +14,7 @@ use egui::{
 pub enum Kind {
     Primary,
     Normal,
+    /// De contorno: el rojo se reserva para avisar, no para rellenar.
     Danger,
     /// Sin fondo hasta pasar el cursor.
     Ghost,
@@ -103,16 +104,16 @@ impl<'a> Btn<'a> {
                 Kind::Primary => (
                     if hot { t.solid_hover } else { t.solid },
                     Color32::TRANSPARENT,
-                    ON_SOLID,
+                    t.on_solid,
                 ),
                 Kind::Danger => (
                     if hot {
-                        ALERT
+                        ALERT.gamma_multiply(0.16)
                     } else {
-                        ALERT.gamma_multiply(0.82)
+                        Color32::TRANSPARENT
                     },
-                    Color32::TRANSPARENT,
-                    Color32::WHITE,
+                    ALERT,
+                    t.alert_text(),
                 ),
                 Kind::Normal => (
                     if hot { t.hover } else { t.card },
@@ -126,7 +127,7 @@ impl<'a> Btn<'a> {
                 ),
             };
             let (fill, fg, stroke) = if self.active {
-                (t.selection, t.accent_text(), t.accent)
+                (t.selection, t.accent_text, t.accent)
             } else {
                 (fill, fg, stroke)
             };
@@ -265,7 +266,7 @@ pub fn segmented<T: Copy + PartialEq>(ui: &mut Ui, value: &mut T, items: &[(T, &
             );
         }
         let color = if on {
-            t.accent_text()
+            t.accent_text
         } else if r.hovered() {
             t.text
         } else {
@@ -347,7 +348,7 @@ pub fn field<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     let t = Tokens::of(ui);
     ui.horizontal(|ui| {
         let w = ui.available_width();
-        let label_w = (w * 0.4).min(118.0);
+        let label_w = (w * 0.42).min(118.0);
         let (rect, r) = ui.allocate_exact_size(vec2(label_w, 24.0), Sense::hover());
         let g = elide(ui, label, FontId::proportional(12.5), t.text2, label_w);
         ui.painter().galley(
@@ -370,7 +371,7 @@ pub fn slider<N: egui::emath::Numeric>(
 ) -> Response {
     let t = Tokens::of(ui);
     let (min, max) = (range.start().to_f64(), range.end().to_f64());
-    let width = (ui.available_width() - 46.0 - ui.spacing().item_spacing.x).max(40.0);
+    let width = (ui.available_width() - 50.0 - ui.spacing().item_spacing.x).max(40.0);
     let (rect, mut bar) = ui.allocate_exact_size(vec2(width, 22.0), Sense::click_and_drag());
     let (left, right) = (rect.left() + 5.0, rect.right() - 5.0);
     let to_unit = |x: f64| {
@@ -417,6 +418,70 @@ pub fn slider<N: egui::emath::Numeric>(
     );
     // La unión conserva `changed` de ambos controles.
     bar | value
+}
+
+/// Casilla con el acento cuando está marcada.
+pub fn check(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
+    mark(ui, on, label, false)
+}
+
+/// Opción de una lista excluyente.
+pub fn radio(ui: &mut Ui, on: bool, label: &str) -> Response {
+    mark(ui, &mut on.clone(), label, true)
+}
+
+fn mark(ui: &mut Ui, on: &mut bool, label: &str, round: bool) -> Response {
+    let t = Tokens::of(ui);
+    let g = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), FontId::proportional(12.5), t.text);
+    let width = if label.is_empty() {
+        16.0
+    } else {
+        22.0 + g.size().x
+    };
+    let (rect, mut r) = ui.allocate_exact_size(vec2(width, 22.0), Sense::click());
+    if r.clicked() {
+        *on ^= true;
+        r.mark_changed();
+    }
+    let role = if round {
+        Role::RadioButton
+    } else {
+        Role::CheckBox
+    };
+    r.widget_info(|| WidgetInfo::selected(role, ui.is_enabled(), *on, label));
+    let b = Rect::from_center_size(pos2(rect.left() + 8.0, rect.center().y), Vec2::splat(15.0));
+    let line = if r.has_focus() || r.hovered() {
+        t.text2
+    } else {
+        t.muted
+    };
+    let p = ui.painter();
+    if round {
+        p.circle_stroke(
+            b.center(),
+            7.0,
+            Stroke::new(1.0, if *on { t.accent } else { line }),
+        );
+        if *on {
+            p.circle_filled(b.center(), 3.8, t.accent);
+        }
+    } else if *on {
+        p.rect_filled(b, 4, if r.hovered() { t.solid_hover } else { t.solid });
+        icons::paint(p, b, Icon::Check, t.on_solid);
+        if r.has_focus() {
+            p.rect_stroke(b, 4, Stroke::new(1.0, t.text), StrokeKind::Outside);
+        }
+    } else {
+        p.rect(b, 4, t.card, Stroke::new(1.0, line), StrokeKind::Inside);
+    }
+    p.galley(
+        pos2(rect.left() + 22.0, rect.center().y - g.size().y / 2.0),
+        g,
+        t.text,
+    );
+    r
 }
 
 /// Punto de color.

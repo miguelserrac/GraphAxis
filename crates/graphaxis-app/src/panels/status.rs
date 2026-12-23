@@ -95,7 +95,7 @@ impl App {
             }
             if let Some(r) = self.running.first() {
                 let name = name_of(r.key, l);
-                ui.label(RichText::new(name).size(11.0).color(t.accent_text()));
+                ui.label(RichText::new(name).size(11.0).color(t.accent_text));
                 ui.allocate_ui(egui::vec2(90.0, 4.0), |ui| {
                     widgets::progress(ui, r.task.progress())
                 });

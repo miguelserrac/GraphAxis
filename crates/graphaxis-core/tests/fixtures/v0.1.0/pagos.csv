@@ -1,0 +1,13 @@
+origen,destino,importe,fecha,concepto
+A-001,A-002,1200.5,2025-01-03,factura
+A-002,A-003,1180.25,2025-01-05,factura
+A-003,A-001,1150,2025-01-09,factura
+A-001,A-002,300,2025-01-11,nómina
+A-004,A-004,75.75,2025-02-01,traspaso
+A-004,A-005,2,2025-02-03,
+A-005,A-006,640,2025-02-10,suministro
+A-006,A-004,610.1,2025-02-14,suministro
+A-003,A-006,95.4,2025-03-02,préstamo
+A-007,A-001,18.2,2025-03-08,servicios
+A-002,A-007,55,2025-03-15,"servicios, varios"
+A-008,A-003,,2025-03-20,ajuste

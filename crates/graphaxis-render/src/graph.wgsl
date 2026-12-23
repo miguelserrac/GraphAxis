@@ -242,8 +242,8 @@ fn fs_node(in: NodeOut) -> @location(0) vec4<f32> {
     let inside = 1.0 - smoothstep(r - 0.5, r + 0.5, d);
     var c = vec4<f32>(0.0);
     if (in.flags & NODE_FOCUS) != 0u {
-        let glow = 1.0 - smoothstep(r, r + 8.0 * p, d);
-        c = over(c, g.accent.rgb, glow * glow * 0.55);
+        let glow = 1.0 - smoothstep(r, r + 9.0 * p, d);
+        c = over(c, g.accent.rgb, glow * glow * 0.6);
     }
     if (in.flags & NODE_GHOST) != 0u {
         c = over(c, g.background.rgb, inside * 0.75);
@@ -258,11 +258,14 @@ fn fs_node(in: NodeOut) -> @location(0) vec4<f32> {
         let edge = ring(d, r - bw, bw) * smoothstep(3.0 * p, 5.0 * p, r);
         c = over(c, g.border.rgb, edge * in.color.a * g.border.a);
     }
+    if (in.flags & NODE_SELECTED) != 0u {
+        // Aro grueso separado del nodo por una franja del color del fondo: se
+        // distingue del foco por la forma y no solo por el color.
+        c = over(c, g.background.rgb, ring(d, r + 2.0 * p, 1.6 * p) * 0.85);
+        c = over(c, g.accent.rgb, ring(d, r + 5.0 * p, 1.5 * p));
+    }
     if (in.flags & NODE_ALERT) != 0u {
         c = over(c, g.alert.rgb, ring(d, r + 2.6 * p, 0.8 * p));
-    }
-    if (in.flags & NODE_SELECTED) != 0u {
-        c = over(c, g.accent.rgb, ring(d, r + 5.0 * p, 0.9 * p));
     }
     return emit(c.rgb, c.a);
 }

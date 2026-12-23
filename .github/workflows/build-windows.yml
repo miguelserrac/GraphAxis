@@ -22,23 +22,24 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
-      - name: Test
-        run: cargo test --workspace
-
-      - name: Build
-        run: cargo build --release --workspace
-
       - name: Resolve version
         id: version
         env:
           TAG: ${{ github.event.release.tag_name }}
         run: |
-          $version = $env:TAG -replace '^v', ''
-          if (-not $version) {
-            $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          if ($env:TAG -and ($env:TAG -replace '^v', '') -ne $version) {
+            Write-Host "::error title=Versión distinta::El tag $env:TAG no coincide con la versión $version de Cargo.toml. Corrige uno de los dos antes de publicar."
+            exit 1
           }
           if ($version -notmatch '^\d+\.\d+\.\d+([-.+][0-9A-Za-z.-]+)?$') { throw "Versión no válida: $version" }
           "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Test
+        run: cargo test --workspace
+
+      - name: Build
+        run: cargo build --release --workspace
 
       - name: Prepare files
         run: |

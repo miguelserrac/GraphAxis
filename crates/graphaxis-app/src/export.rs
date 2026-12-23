@@ -80,6 +80,9 @@ impl App {
             self.export_png(s, path);
             return;
         }
+        // El informe es siempre claro.
+        let a = Tokens::current(&self.ctx, false).accent_text;
+        let accent = [a.r(), a.g(), a.b()];
         let (masks, seed) = (s.masks.clone(), s.seed);
         let (communities, findings) = (s.communities.clone(), s.findings.clone());
         let (impact, curves) = (s.impact.clone(), s.curves.clone());
@@ -107,6 +110,7 @@ impl App {
                             impact: impact.as_ref(),
                             curves: &curves,
                             top: 15,
+                            accent,
                         };
                         let text = if f == Format::Html {
                             report::html(&input)
@@ -173,7 +177,7 @@ impl App {
     /// Texto de la exportación, maquetado en un contexto propio.
     fn overlay(&self, s: &SharedGraphState, scale: f32) -> Overlay {
         let ctx = egui::Context::default();
-        theme::install(&ctx);
+        theme::install(&ctx, self.settings.accent);
         ctx.add_font_provider(std::sync::Arc::new(
             egui_system_font_provider::SystemFontProvider::new(),
         ));
@@ -205,7 +209,7 @@ impl App {
 
     fn paint_overlay(&self, p: &egui::Painter, s: &SharedGraphState, rect: Rect) {
         let Some(g) = &s.graph else { return };
-        let t = Tokens::get(self.settings.dark);
+        let t = Tokens::current(&self.ctx, self.settings.dark);
         let mut boxes: Vec<Rect> = Vec::new();
         let l = self.lang();
         if let Some(name) = &s.style.color_by {
@@ -219,7 +223,7 @@ impl App {
                 Legend::Ramp(v, pal) => v
                     .iter()
                     .zip([0.0, 0.5, 1.0])
-                    .map(|(v, f)| (report::fmt_num(*v), color(pal.sample(f))))
+                    .map(|(v, f)| (report::fmt_num(*v), color(pal.sample_on(f, t.dark))))
                     .collect(),
             };
             if !rows.is_empty() {

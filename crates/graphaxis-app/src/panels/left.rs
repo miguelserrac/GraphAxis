@@ -165,15 +165,14 @@ impl App {
             changed |= slider(ui, &mut style.edge_opacity, 0.0..=1.0, false).changed();
         });
         ui.horizontal(|ui| {
-            changed |= ui
-                .checkbox(
-                    &mut style.show_arrows,
-                    l.t("Mostrar flechas", "Show arrows"),
-                )
-                .changed();
-            changed |= ui
-                .checkbox(&mut style.show_labels, l.t("Etiquetas", "Labels"))
-                .changed();
+            changed |= widgets::check(
+                ui,
+                &mut style.show_arrows,
+                l.t("Mostrar flechas", "Show arrows"),
+            )
+            .changed();
+            changed |=
+                widgets::check(ui, &mut style.show_labels, l.t("Etiquetas", "Labels")).changed();
         });
         if changed {
             self.edit(s);
@@ -421,22 +420,21 @@ impl App {
                 );
             }
             ui.add_enabled_ui(fa2, |ui| {
-                c |= ui
-                    .checkbox(
-                        &mut p.strong_gravity,
-                        l.t("Gravedad fuerte", "Strong gravity"),
-                    )
-                    .changed();
-                c |= ui
-                    .checkbox(&mut p.lin_log, l.t("Modo LinLog", "LinLog mode"))
-                    .changed();
-            });
-            c |= ui
-                .checkbox(
-                    &mut p.prevent_overlap,
-                    l.t("Evitar solapamiento", "Prevent overlap"),
+                c |= widgets::check(
+                    ui,
+                    &mut p.strong_gravity,
+                    l.t("Gravedad fuerte", "Strong gravity"),
                 )
                 .changed();
+                c |=
+                    widgets::check(ui, &mut p.lin_log, l.t("Modo LinLog", "LinLog mode")).changed();
+            });
+            c |= widgets::check(
+                ui,
+                &mut p.prevent_overlap,
+                l.t("Evitar solapamiento", "Prevent overlap"),
+            )
+            .changed();
             if c {
                 s.force = p;
                 s.dirty = true;
@@ -574,9 +572,9 @@ impl App {
                     ui.label(
                         RichText::new(millis(*ms))
                             .font(theme::mono(10.5))
-                            .color(t.accent_text()),
+                            .color(t.accent_text),
                     );
-                    done_mark(ui, t.accent_text());
+                    done_mark(ui, t.accent_text);
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.add(egui::Label::new(name).truncate())
@@ -756,7 +754,11 @@ impl App {
         section(ui, l.t("Origen y destino", "Source and target"));
         self.terminals(ui, s);
         ui.horizontal(|ui| {
-            ui.checkbox(&mut self.forms.weighted, l.t("Usar pesos", "Use weights"));
+            widgets::check(
+                ui,
+                &mut self.forms.weighted,
+                l.t("Usar pesos", "Use weights"),
+            );
             ui.add_space(6.0);
             ui.label(RichText::new(l.t("Alternativas", "Alternatives")).color(t.text2));
             ui.add(DragValue::new(&mut self.forms.k).range(1..=20));
@@ -1119,7 +1121,7 @@ fn attribute_editor(ui: &mut Ui, i: usize, a: &mut AttrFilter, c: &ColumnData, l
             let mut changed = false;
             for v in distinct(c) {
                 let mut on = values.contains(&v);
-                if ui.checkbox(&mut on, &v).changed() {
+                if widgets::check(ui, &mut on, &v).changed() {
                     if on {
                         values.push(v);
                     } else {

@@ -31,7 +31,7 @@ pub struct Coloring {
 }
 
 const NEUTRAL: [u8; 3] = [0x64, 0x70, 0x7D];
-const UNIFORM: [u8; 3] = [0x2B, 0x8A, 0x6B];
+const UNIFORM: [u8; 3] = [0x82, 0x8F, 0x9D];
 
 fn by_category<K: std::hash::Hash + Eq + Ord + Clone>(
     n: usize,
@@ -61,7 +61,7 @@ fn by_category<K: std::hash::Hash + Eq + Ord + Clone>(
 }
 
 impl Coloring {
-    pub fn new(g: &Graph, column: Option<&str>, palette: Palette) -> Self {
+    pub fn new(g: &Graph, column: Option<&str>, palette: Palette, dark: bool) -> Self {
         let n = g.node_count();
         let Some((name, c)) = column.and_then(|c| Some((c, g.nodes.data(c)?))) else {
             return Self {
@@ -87,7 +87,7 @@ impl Coloring {
             ),
             _ => {
                 let Some((lo, hi)) = c.range() else {
-                    return Self::new(g, None, palette);
+                    return Self::new(g, None, palette, dark);
                 };
                 let gamma = if matches!(**c, ColumnData::Timestamp(_)) {
                     1.0
@@ -100,7 +100,7 @@ impl Coloring {
                     colors: (0..n as u32)
                         .map(|u| {
                             c.num(u).map_or(NEUTRAL, |x| {
-                                palette.sample(((x - lo) / span).powf(gamma) as f32)
+                                palette.sample_on(((x - lo) / span).powf(gamma) as f32, dark)
                             })
                         })
                         .collect(),
@@ -160,6 +160,13 @@ pub fn curved_edges(g: &Graph) -> BitSet {
     })
 }
 
+/// Tema y acento con los que se pinta el lienzo.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Look {
+    pub dark: bool,
+    pub accent: [u8; 3],
+}
+
 /// Genera la escena visible.
 pub fn build(
     s: &SharedGraphState,
@@ -168,8 +175,9 @@ pub fn build(
     radii: &Arc<Vec<f32>>,
     curved: &BitSet,
     version: u64,
-    dark: bool,
+    look: Look,
 ) -> Scene {
+    let Look { dark, accent } = look;
     let (n, m) = (g.node_count(), g.edge_count());
     let selected = BitSet::from_indices(n, s.selection.iter().copied());
     let focus_n = BitSet::from_indices(n, s.focus.nodes.iter().copied());
@@ -183,11 +191,6 @@ pub fn build(
     };
     let focusing = !s.focus.is_empty();
     let picking = !focusing && !s.selection.is_empty();
-    let accent = if dark {
-        [0x55, 0xB5, 0x94]
-    } else {
-        [0x0F, 0x6B, 0x50]
-    };
     let neutral = if dark {
         [0x6B, 0x78, 0x86]
     } else {
@@ -268,7 +271,7 @@ pub fn build(
             color = accent;
             flags |= edge_flag::FOCUS;
             alpha = if focus_e.get(e) { 235 } else { 190 };
-            width = width.max(1.3);
+            width = (width + 0.8).max(2.0);
         } else if focusing {
             alpha = 26;
         } else if picking {
@@ -297,16 +300,21 @@ mod tests {
     use super::*;
     use graphaxis_core::{demos::Demo, io::Mapping, project::Source};
 
+    const LOOK: Look = Look {
+        dark: true,
+        accent: [255; 3],
+    };
+
     #[test]
     fn scene_follows_masks_focus_and_drops() {
         let mut s = SharedGraphState::default();
         s.load(Demo::Fraud.build(), Source::Embedded, Mapping::default());
         let g = s.graph.clone().unwrap();
         let r = Arc::new(radii(&g, Some("degree"), 1.0));
-        let c = Coloring::new(&g, s.style.color_by.as_deref(), s.style.palette);
+        let c = Coloring::new(&g, s.style.color_by.as_deref(), s.style.palette, true);
         assert!(matches!(c.legend, Legend::Categories(_)));
         let curved = curved_edges(&g);
-        let all = build(&s, &g, &c, &r, &curved, 1, true);
+        let all = build(&s, &g, &c, &r, &curved, 1, LOOK);
         assert_eq!(
             (all.nodes.len(), all.edges.len()),
             (g.node_count(), g.edge_count())
@@ -314,13 +322,13 @@ mod tests {
 
         s.set_dropped(&[0], &[]);
         s.focus.nodes = vec![1, 2];
-        let f = build(&s, &g, &c, &r, &curved, 2, true);
+        let f = build(&s, &g, &c, &r, &curved, 2, LOOK);
         let flags = |u| f.nodes.iter().find(|x| x.id == u).unwrap().flags;
         assert_ne!(flags(0) & node_flag::GHOST, 0);
         assert_ne!(flags(1) & node_flag::FOCUS, 0);
 
         s.set_isolated(Some(Arc::new(vec![1, 2, 3])));
-        assert_eq!(build(&s, &g, &c, &r, &curved, 3, true).nodes.len(), 3);
+        assert_eq!(build(&s, &g, &c, &r, &curved, 3, LOOK).nodes.len(), 3);
     }
 
     #[test]
@@ -333,7 +341,7 @@ mod tests {
         let r = radii(&g, Some("pagerank"), 1.0);
         assert!(r.windows(2).all(|w| w[1] > w[0]));
         assert_eq!(ranking(&g, &r)[0] as usize, n - 1);
-        let c = Coloring::new(&g, Some("pagerank"), Palette::Forest);
+        let c = Coloring::new(&g, Some("pagerank"), Palette::Mono, true);
         assert!(
             matches!(c.legend, Legend::Ramp([lo, _, hi], _) if lo == 0.0 && hi == (n - 1) as f64)
         );

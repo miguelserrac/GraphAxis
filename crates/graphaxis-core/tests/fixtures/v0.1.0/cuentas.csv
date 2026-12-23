@@ -1,0 +1,10 @@
+id,nombre,tipo,activa,saldo,nivel
+A-001,Atlas Norte,empresa,true,15000.5,3
+A-002,Faro Trading,empresa,true,-230.25,2
+A-003,Delta Holding,holding,true,98000,5
+A-004,Prisma Energía,empresa,false,,1
+A-005,Lumen,particular,true,120.75,
+A-006,Duero Servicios,empresa,true,4300,2
+A-007,Vega,particular,true,87,1
+A-008,Áncora,particular,true,0,1
+A-009,Sin movimientos,particular,true,10,1

@@ -49,11 +49,7 @@ impl App {
             pixels_per_point: ppp,
             edge_alpha: s.style.edge_opacity,
             arrows: s.style.show_arrows,
-            theme: if self.settings.dark {
-                Theme::DARK
-            } else {
-                Theme::LIGHT
-            },
+            theme: Theme::new(self.settings.dark, self.accent()),
         }
     }
 
@@ -375,7 +371,7 @@ impl App {
             }
             Legend::Ramp(v, pal) => {
                 let bar = Rect::from_min_size(pos2(x, area.top() + 28.0), vec2(150.0, 8.0));
-                gradient(ui, bar, |f| color(pal.sample(f)));
+                gradient(ui, bar, |f| color(pal.sample_on(f, t.dark)));
                 let date = s
                     .graph
                     .as_ref()
@@ -429,21 +425,23 @@ impl App {
         let base = rect.bottom() - 12.0;
         if has_time {
             // Junto a la leyenda en lienzos anchos y por encima en los estrechos.
-            let room = rect.width() - 2.0 * 196.0;
-            let w = if room > 380.0 {
-                room.min(720.0)
+            let legend = if s.style.color_by.is_some() {
+                196.0
             } else {
-                (rect.width() - 24.0).max(200.0)
+                12.0
             };
-            let lift = if room > 380.0 || s.style.color_by.is_none() {
-                0.0
+            let centered = rect.width() - 2.0 * legend;
+            let beside = rect.width() - legend - 12.0;
+            let (x, w, lift) = if centered > 380.0 {
+                (rect.center().x, centered.min(720.0), 0.0)
+            } else if beside > 300.0 {
+                (rect.left() + legend + beside / 2.0, beside, 0.0)
             } else {
-                190.0
+                (rect.center().x, (rect.width() - 24.0).max(200.0), 190.0)
             };
-            let area =
-                Rect::from_center_size(pos2(rect.center().x, base - 26.0 - lift), vec2(w, 52.0));
+            let area = Rect::from_center_size(pos2(x, base - 26.0 - lift), vec2(w, 52.0));
             self.timeline(ui, s, area);
-            self.controls(ui, s, pos2(rect.center().x, area.top() - 25.0), l);
+            self.controls(ui, s, pos2(x, area.top() - 25.0), l);
         } else {
             self.controls(ui, s, pos2(rect.center().x, base - 18.0), l);
         }

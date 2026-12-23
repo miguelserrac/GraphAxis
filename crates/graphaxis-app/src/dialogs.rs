@@ -5,10 +5,13 @@ use crate::{
     export::Format,
     icons::Icon,
     panels::{inspector::cell, status::thousands},
-    theme::{self, Tokens},
+    theme::{self, Tokens, ACCENTS},
     widgets::{self, card, combo, field, section, segmented, Btn, Kind},
 };
-use egui::{vec2, Align, DragValue, Id, Layout, Modal, RichText, ScrollArea, TextEdit, Ui};
+use egui::{
+    vec2, Align, DragValue, Id, Layout, Modal, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui,
+    WidgetInfo,
+};
 use egui_extras::{Column, TableBuilder};
 use graphaxis_core::{
     io::{guess_mapping, Mapping, RawTable},
@@ -171,7 +174,7 @@ impl App {
         let width = match &d {
             Dialog::Import(_) => 640.0,
             Dialog::Mcp(_) => 520.0,
-            Dialog::Settings => 420.0,
+            Dialog::Settings => 460.0,
             _ => 400.0,
         };
         let r = Modal::new(Id::unique("dialog"))
@@ -268,7 +271,7 @@ impl App {
                 field(ui, l.t("Fecha", "Timestamp"), |ui| {
                     combo(ui, "m-t", &mut m.timestamp, &items, w(ui))
                 });
-                ui.checkbox(&mut m.directed, l.t("Grafo dirigido", "Directed graph"));
+                widgets::check(ui, &mut m.directed, l.t("Grafo dirigido", "Directed graph"));
                 let ui = &mut c[1];
                 section(ui, l.t("Nodos (opcional)", "Nodes (optional)"));
                 if let Some(n) = d.nodes.clone() {
@@ -356,7 +359,7 @@ impl App {
         let t = Tokens::of(ui);
         title(ui, l.t("Exportar", "Export"));
         for k in Format::ALL {
-            if ui.radio(f == k, k.name(l)).clicked() {
+            if widgets::radio(ui, f == k, k.name(l)).clicked() {
                 f = k;
             }
         }
@@ -404,7 +407,7 @@ impl App {
             ui.horizontal(|ui| {
                 let (c, text) = match (&self.server, &self.server_error) {
                     (Some(s), _) => (
-                        t.accent_text(),
+                        t.accent_text,
                         format!("{} · {}", l.t("Activo", "Running"), s.addr()),
                     ),
                     (_, Some(e)) => (
@@ -416,7 +419,11 @@ impl App {
                 widgets::swatch(ui, c);
                 ui.label(RichText::new(text).font(theme::mono(11.5)));
             });
-            ui.checkbox(&mut m.enabled, l.t("Servidor activado", "Server enabled"));
+            widgets::check(
+                ui,
+                &mut m.enabled,
+                l.t("Servidor activado", "Server enabled"),
+            );
             field(ui, l.t("Puerto", "Port"), |ui| {
                 ui.add(DragValue::new(&mut m.port).range(1024..=65535))
             });
@@ -504,6 +511,7 @@ impl App {
         let l = self.lang();
         let t = Tokens::of(ui);
         title(ui, l.t("Ajustes", "Settings"));
+        section(ui, l.t("Apariencia", "Appearance"));
         let mut lang = l;
         field(ui, l.t("Idioma", "Language"), |ui| {
             segmented(
@@ -531,6 +539,7 @@ impl App {
             self.settings.dark = dark;
             self.apply_theme();
         }
+        self.accent_picker(ui);
         let mut scale = self.settings.scale;
         field(ui, l.t("Tamaño interfaz", "UI size"), |ui| {
             segmented(
@@ -549,10 +558,12 @@ impl App {
             self.settings.scale = scale;
             self.ctx.set_zoom_factor(scale);
         }
+        section(ui, l.t("Proyectos", "Projects"));
         field(ui, l.t("Semilla inicial", "Default seed"), |ui| {
             ui.add(DragValue::new(&mut self.settings.seed))
         });
-        ui.checkbox(
+        widgets::check(
+            ui,
             &mut self.settings.embed_data,
             l.t(
                 "Guardar los datos dentro del proyecto",
@@ -598,6 +609,65 @@ impl App {
             },
         )
         .inner
+    }
+
+    /// Muestras, color libre y vista previa. Cada cambio se aplica al momento.
+    fn accent_picker(&mut self, ui: &mut Ui) {
+        let l = self.lang();
+        let t = Tokens::of(ui);
+        let current = self.settings.accent;
+        let mut next = current;
+        field(ui, l.t("Color de acento", "Accent colour"), |ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            for (es, en, a) in ACCENTS {
+                let (r, resp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+                let on = a == current;
+                resp.widget_info(|| {
+                    WidgetInfo::selected(egui::Role::RadioButton, true, on, l.t(es, en))
+                });
+                let p = ui.painter();
+                p.circle_filled(r.center(), 8.0, Tokens::new(t.dark, a).solid);
+                let line = if on {
+                    Stroke::new(2.0, t.text)
+                } else if resp.hovered() || resp.has_focus() {
+                    Stroke::new(1.0, t.text2)
+                } else {
+                    Stroke::new(1.0, t.border)
+                };
+                p.circle_stroke(r.center(), 11.0, line);
+                if resp.on_hover_text(l.t(es, en)).clicked() {
+                    next = a;
+                }
+            }
+            let mut rgb = current.unwrap_or_else(|| {
+                let s = t.solid;
+                [s.r(), s.g(), s.b()]
+            });
+            let r = ui
+                .color_edit_button_srgb(&mut rgb)
+                .on_hover_text(l.t("Color libre", "Custom colour"));
+            if r.changed() {
+                next = Some(rgb);
+            }
+            if current.is_some()
+                && Btn::icon(Icon::Undo)
+                    .hint(l.t("Restablecer el acento", "Reset the accent"))
+                    .show(ui)
+                    .clicked()
+            {
+                next = None;
+            }
+        });
+        field(ui, l.t("Vista previa", "Preview"), |ui| {
+            let _ = Btn::new(l.t("Principal", "Primary"))
+                .kind(Kind::Primary)
+                .show(ui);
+            let _ = Btn::new(l.t("Activo", "Active")).active(true).show(ui);
+            ui.label(RichText::new(l.t("Enlace", "Link")).color(t.accent_text));
+            let (r, _) = ui.allocate_exact_size(vec2(40.0, 4.0), Sense::hover());
+            ui.painter().rect_filled(r, 2, t.accent);
+        });
+        self.set_accent(next);
     }
 
     fn unsaved_dialog(

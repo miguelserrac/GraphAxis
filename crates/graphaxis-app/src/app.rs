@@ -8,7 +8,7 @@ use crate::{
     panels::{drawer::TableState, left::LeftTab},
     scene::{self, Coloring, Legend},
     settings::Settings,
-    theme::Tokens,
+    theme::{Accent, Tokens},
 };
 use egui::{Context, Key, KeyboardShortcut, Modifiers, ViewportCommand};
 use graphaxis_algo::{
@@ -24,7 +24,7 @@ use graphaxis_core::{
     demos::Demo,
     io::{self, Imported, Mapping, RawTable},
     project::{load_source, Loaded, Project, Snapshot, Source, SCHEMA_VERSION},
-    view::{metric, AttrFilter, CameraBookmark, Finding, FindingKind, Lang, LayoutKind},
+    view::{metric, AttrFilter, CameraBookmark, Finding, FindingKind, Lang, LayoutKind, Palette},
     BitSet, ColumnData, Graph,
 };
 use graphaxis_layout::{
@@ -161,9 +161,19 @@ impl Default for Forms {
     }
 }
 
+/// Revisión, columnas, paleta con su tema y escala de los que depende el mapeo.
+type MapKey = (
+    u64,
+    usize,
+    Option<String>,
+    Option<String>,
+    (Palette, bool),
+    u32,
+);
+
 /// Mapeo visual derivado de columnas; se recalcula solo si cambian.
 struct Mapped {
-    key: (u64, usize, Option<String>, Option<String>, String, u32),
+    key: MapKey,
     coloring: Coloring,
 }
 
@@ -188,7 +198,7 @@ pub struct App {
     pub position_version: u64,
     seen_frame: usize,
     pub scene: Arc<Scene>,
-    scene_key: (u64, bool),
+    scene_key: (u64, bool, [u8; 3]),
     mapped: Option<Mapped>,
     pub radii: Arc<Vec<f32>>,
     pub ranking: Vec<u32>,
@@ -237,7 +247,8 @@ const NOTICE: Duration = Duration::from_secs(6);
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, open: Option<PathBuf>) -> Result<Self, String> {
         let ctx = cc.egui_ctx.clone();
-        crate::theme::install(&ctx);
+        let settings = Settings::load();
+        crate::theme::install(&ctx, settings.accent);
         let gpu = cc
             .wgpu_render_state
             .clone()
@@ -254,7 +265,6 @@ impl App {
             wgpu::Backend::Gl => "OpenGL",
             _ => "wgpu",
         };
-        let settings = Settings::load();
         let (tx, events) = crossbeam_channel::unbounded();
         let (vtx, commands) = crossbeam_channel::unbounded();
         let shared = SharedGraphState::new_shared();
@@ -275,7 +285,20 @@ impl App {
         let image = if icon.rgba.is_empty() {
             egui::ColorImage::filled([1, 1], egui::Color32::TRANSPARENT)
         } else {
-            egui::ColorImage::from_rgba_unmultiplied(size, &icon.rgba)
+            // Dentro de la aplicación el icono es neutro; el verde queda para la
+            // ventana, el instalador y la documentación.
+            let gray: Vec<u8> = icon
+                .rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(|&[r, g, b, a]| {
+                    let y = (u32::from(r) * 54 + u32::from(g) * 183 + u32::from(b) * 19) >> 8;
+                    let y = y.min(255) as u8;
+                    [y, y, y, a]
+                })
+                .collect();
+            egui::ColorImage::from_rgba_unmultiplied(size, &gray)
         };
         let icon = ctx.load_texture("icon", image, egui::TextureOptions::LINEAR);
         let mut app = Self {
@@ -294,7 +317,7 @@ impl App {
             position_version: 0,
             seen_frame: usize::MAX,
             scene: Arc::default(),
-            scene_key: (u64::MAX, true),
+            scene_key: (u64::MAX, true, [0; 3]),
             mapped: None,
             radii: Arc::default(),
             ranking: Vec::new(),
@@ -347,6 +370,19 @@ impl App {
         } else {
             egui::Theme::Light
         });
+    }
+
+    /// Acento vigente del lienzo, igual al de los controles.
+    pub fn accent(&self) -> [u8; 3] {
+        let a = Tokens::current(&self.ctx, self.settings.dark).accent;
+        [a.r(), a.g(), a.b()]
+    }
+
+    pub fn set_accent(&mut self, a: Accent) {
+        if a != self.settings.accent {
+            self.settings.accent = a;
+            crate::theme::set_accent(&self.ctx, a);
+        }
     }
 
     /// Aplica la configuración MCP actual, deteniendo antes el servidor previo.
@@ -1326,7 +1362,7 @@ impl App {
 
     /// Propaga a layout, simulación y escena los cambios del estado.
     fn sync_derived(&mut self, s: &mut SharedGraphState) {
-        let key = (s.version, self.settings.dark);
+        let key = (s.version, self.settings.dark, self.accent());
         if self.scene_key == key {
             return;
         }
@@ -1373,7 +1409,7 @@ impl App {
             ptr(&s.style.color_by) ^ ptr(&s.style.size_by).rotate_left(17),
             s.style.color_by.clone(),
             s.style.size_by.clone(),
-            s.style.palette.key().to_owned(),
+            (s.style.palette, self.settings.dark),
             s.style.node_scale.to_bits(),
         );
         if self.mapped.as_ref().is_none_or(|m| m.key != k) {
@@ -1386,7 +1422,12 @@ impl App {
                 }
             }
             self.mapped = Some(Mapped {
-                coloring: Coloring::new(&g, s.style.color_by.as_deref(), s.style.palette),
+                coloring: Coloring::new(
+                    &g,
+                    s.style.color_by.as_deref(),
+                    s.style.palette,
+                    self.settings.dark,
+                ),
                 key: k,
             });
         }
@@ -1399,7 +1440,10 @@ impl App {
                 &self.radii,
                 &self.curved,
                 version,
-                self.settings.dark,
+                scene::Look {
+                    dark: self.settings.dark,
+                    accent: self.accent(),
+                },
             ));
         }
     }
@@ -1513,7 +1557,7 @@ impl eframe::App for App {
     }
 
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
-        Tokens::get(self.settings.dark)
+        Tokens::current(&self.ctx, self.settings.dark)
             .canvas
             .to_normalized_gamma_f32()
     }

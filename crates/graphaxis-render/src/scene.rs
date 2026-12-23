@@ -109,18 +109,26 @@ pub const fn rgb(c: [u8; 3], a: f32) -> [f32; 4] {
 }
 
 impl Theme {
+    /// Colores del tema con el acento de la interfaz.
+    pub fn new(dark: bool, accent: [u8; 3]) -> Self {
+        Self {
+            accent: rgb(accent, 1.0),
+            ..if dark { Self::DARK } else { Self::LIGHT }
+        }
+    }
+
     pub const DARK: Self = Self {
         background: rgb([0x0B, 0x0D, 0x10], 1.0),
         grid: rgb([0x3A, 0x44, 0x50], 0.55),
         border: rgb([0x0B, 0x0D, 0x10], 0.7),
-        accent: rgb([0x4F, 0xBF, 0x98], 1.0),
+        accent: rgb([0xE6, 0xEA, 0xF0], 1.0),
         alert: rgb([0xC8, 0x5A, 0x56], 1.0),
     };
     pub const LIGHT: Self = Self {
         background: rgb([0xF3, 0xF5, 0xF7], 1.0),
         grid: rgb([0xB4, 0xBF, 0xCB], 0.8),
         border: rgb([0xFF, 0xFF, 0xFF], 0.85),
-        accent: rgb([0x0F, 0x4F, 0x3C], 1.0),
+        accent: rgb([0x14, 0x19, 0x20], 1.0),
         alert: rgb([0xB0, 0x4A, 0x48], 1.0),
     };
 }

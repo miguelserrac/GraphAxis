@@ -8,7 +8,7 @@ authors:
     family-names: "Serra Cortés"
     email: "miseco.usa@gmail.com"
     alias: "miguelserrac"
-version: 1.0.0
+version: 0.2.0
 license: MIT
 repository-code: "https://github.com/miguelserrac/GraphAxis"
 keywords:

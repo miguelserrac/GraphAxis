@@ -8,7 +8,7 @@ use graphaxis_core::{
     filter,
     io::Mapping,
     project::Source,
-    view::{metric, FilterState, Finding, Lang, LayoutKind, VisualStyle},
+    view::{metric, FilterState, Finding, Lang, LayoutKind, Palette, VisualStyle},
     BitSet, Graph, Masks,
 };
 use graphaxis_layout::{ForceParams, PositionFrames, Timeline};
@@ -138,7 +138,10 @@ impl Default for SharedGraphState {
             lang: Lang::Es,
             masks: Masks::default(),
             filters: FilterState::default(),
-            style: VisualStyle::default(),
+            style: VisualStyle {
+                palette: Palette::Mono,
+                ..Default::default()
+            },
             layout: LayoutKind::ForceAtlas2,
             force: ForceParams::default(),
             selection: Vec::new(),

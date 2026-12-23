@@ -237,7 +237,7 @@ impl App {
                         ui.label(
                             RichText::new(arrow)
                                 .font(theme::mono(11.0))
-                                .color(t.accent_text()),
+                                .color(t.accent_text),
                         );
                         let r = ui.add(
                             egui::Label::new(g.label(v))

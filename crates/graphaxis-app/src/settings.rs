@@ -10,6 +10,8 @@ use std::path::PathBuf;
 pub struct Settings {
     pub lang: Lang,
     pub dark: bool,
+    /// Color de acento; `None` es el monocromo.
+    pub accent: Option<[u8; 3]>,
     pub scale: f32,
     /// Semilla de los proyectos nuevos.
     pub seed: u64,
@@ -25,6 +27,7 @@ impl Default for Settings {
         Self {
             lang: Lang::Es,
             dark: true,
+            accent: None,
             scale: 1.0,
             seed: 42,
             embed_data: true,

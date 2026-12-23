@@ -267,7 +267,7 @@ impl App {
         }
         let ctx = self.ctx.clone();
         let l = self.lang();
-        let t = Tokens::get(self.settings.dark);
+        let t = Tokens::current(&self.ctx, self.settings.dark);
         let q = fold(self.palette.query.trim());
         if self.palette.key != (q.clone(), s.graph_revision) {
             self.palette.nodes = s
@@ -392,7 +392,7 @@ impl App {
                                 ui.painter(),
                                 ic,
                                 *icon,
-                                if on { t.accent_text() } else { t.text2 },
+                                if on { t.accent_text } else { t.text2 },
                             );
                             let g = elide(
                                 ui,

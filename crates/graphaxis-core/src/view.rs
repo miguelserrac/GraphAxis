@@ -62,7 +62,9 @@ impl Lang {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Palette {
-    /// Verde bosque de la suite.
+    /// Grises neutros; es la paleta de los proyectos nuevos.
+    Mono,
+    /// Verde bosque de la suite. Los proyectos sin paleta guardada usan esta.
     #[default]
     Forest,
     /// Pizarra azulada.
@@ -74,10 +76,17 @@ pub enum Palette {
 }
 
 impl Palette {
-    pub const ALL: [Self; 4] = [Self::Forest, Self::Slate, Self::Ember, Self::Diverging];
+    pub const ALL: [Self; 5] = [
+        Self::Mono,
+        Self::Forest,
+        Self::Slate,
+        Self::Ember,
+        Self::Diverging,
+    ];
 
     pub fn key(self) -> &'static str {
         match self {
+            Self::Mono => "mono",
             Self::Forest => "forest",
             Self::Slate => "slate",
             Self::Ember => "ember",
@@ -89,9 +98,25 @@ impl Palette {
         Self::ALL.into_iter().find(|p| p.key() == k)
     }
 
+    /// Color sobre el fondo del tema. La monocroma se invierte en el claro para
+    /// que los valores altos sean siempre los que más destacan.
+    pub fn sample_on(self, t: f32, dark: bool) -> [u8; 3] {
+        if self == Self::Mono && !dark {
+            self.sample(0.9 - 0.9 * t.clamp(0.0, 1.0))
+        } else {
+            self.sample(t)
+        }
+    }
+
     /// Color RGB para `t` en `[0, 1]`.
     pub fn sample(self, t: f32) -> [u8; 3] {
         let stops: &[[u8; 3]] = match self {
+            Self::Mono => &[
+                [60, 68, 78],
+                [98, 108, 120],
+                [146, 156, 168],
+                [216, 222, 230],
+            ],
             Self::Forest => &[[62, 74, 80], [43, 110, 92], [70, 165, 130], [196, 226, 208]],
             Self::Slate => &[
                 [62, 70, 80],
@@ -118,14 +143,14 @@ impl Palette {
 
 /// Colores para comunidades y categorías.
 pub const CATEGORY_COLORS: [[u8; 3]; 8] = [
-    [0x2B, 0x8A, 0x6B],
-    [0x4A, 0x6B, 0x8A],
-    [0x5C, 0x7A, 0x52],
-    [0x6E, 0x55, 0x7A],
+    [0x4A, 0x7B, 0xA6],
     [0x9A, 0x7B, 0x4F],
-    [0x8F, 0x56, 0x4A],
-    [0x58, 0x75, 0x73],
-    [0x64, 0x70, 0x7D],
+    [0x7E, 0x62, 0x96],
+    [0x8F, 0x5C, 0x50],
+    [0x4B, 0x8C, 0xA3],
+    [0xA3, 0x70, 0x8A],
+    [0x5F, 0x68, 0x9E],
+    [0x6B, 0x77, 0x85],
 ];
 
 /// Color categórico; a partir de ocho categorías varía la luminosidad.

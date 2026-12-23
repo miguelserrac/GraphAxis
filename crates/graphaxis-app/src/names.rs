@@ -52,6 +52,7 @@ pub fn layout(k: LayoutKind, l: Lang) -> &'static str {
 
 pub fn palette(p: Palette, l: Lang) -> &'static str {
     match p {
+        Palette::Mono => l.t("Monocromo", "Monochrome"),
         Palette::Forest => l.t("Bosque", "Forest"),
         Palette::Slate => l.t("Pizarra", "Slate"),
         Palette::Ember => l.t("Ascua", "Ember"),
