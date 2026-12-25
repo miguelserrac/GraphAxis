@@ -1,0 +1,87 @@
+{
+  "editado.graphaxis": {
+    "nodes": 357,
+    "edges": 1156,
+    "directed": true,
+    "hash": "c04b6b2b0cbe39c8c97af8f02dd689bd25659b64fa32880efb6dd8b2a4a88cf2",
+    "node_columns": [
+      "label:text",
+      "category:text",
+      "country:text",
+      "riesgo:float",
+      "revisar:bool",
+      "degree:int",
+      "in_degree:int",
+      "out_degree:int",
+      "strength:float",
+      "in_strength:float",
+      "out_strength:float",
+      "pagerank:float",
+      "community:int",
+      "articulation:bool"
+    ],
+    "edge_columns": [
+      "timestamp:timestamp",
+      "concept:text",
+      "bridge:bool",
+      "flow:float",
+      "min_cut:bool"
+    ],
+    "findings": 114,
+    "dropped_nodes": 2,
+    "dropped_edges": 1,
+    "visible_nodes": 10,
+    "visible_edges": 1156,
+    "pinned": 3,
+    "bookmarks": 2
+  },
+  "demo.graphaxis": {
+    "nodes": 420,
+    "edges": 1400,
+    "directed": true,
+    "hash": "fabd33af650ff5ca3c272555e655b4a4b842f7f9256d28b392dff498f0a9b30a",
+    "node_columns": [
+      "label:text",
+      "category:text",
+      "region:text"
+    ],
+    "edge_columns": [
+      "timestamp:timestamp",
+      "mode:text",
+      "cost:float"
+    ],
+    "findings": 0,
+    "dropped_nodes": 1,
+    "dropped_edges": 0,
+    "visible_nodes": 420,
+    "visible_edges": 1400,
+    "pinned": 0,
+    "bookmarks": 1
+  },
+  "enlazado.graphaxis": {
+    "nodes": 5,
+    "edges": 6,
+    "directed": true,
+    "hash": "72b031c9dba0595eff60b0a98beacdf835912461b77ec06d7b9a23111ef9ee00",
+    "node_columns": [
+      "nombre:text",
+      "tipo:text",
+      "pais:text",
+      "latitud:text",
+      "longitud:text"
+    ],
+    "edge_columns": [
+      "unidades:int",
+      "fecha:timestamp",
+      "coste:text",
+      "capacidad:int"
+    ],
+    "findings": 0,
+    "dropped_nodes": 0,
+    "dropped_edges": 0,
+    "visible_nodes": 5,
+    "visible_edges": 6,
+    "pinned": 0,
+    "bookmarks": 0
+  }
+}

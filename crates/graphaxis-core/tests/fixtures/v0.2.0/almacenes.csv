@@ -1,0 +1,6 @@
+codigo,nombre,tipo,pais,latitud,longitud
+ALM-1,Puerto de Valencia,puerto,España,"39,4500","-0,3200"
+ALM-2,Centro de Zaragoza,almacén,España,"41,6500","-0,8900"
+ALM-3,Centro de Madrid,almacén,España,"40,4200","-3,7000"
+ALM-4,Plataforma de Lyon,almacén,Francia,"45,7600","4,8400"
+ALM-5,Tienda de París,tienda,Francia,"48,8600","2,3500"
