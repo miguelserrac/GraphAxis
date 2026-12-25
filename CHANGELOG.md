@@ -3,6 +3,12 @@
 El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y
 el proyecto usa [versionado semántico](https://semver.org/lang/es/).
 
+## [0.3.0] - 2026-12-25
+
+### Cambiado
+
+- El código de la ventana principal y de las herramientas MCP se reparte en módulos.
+
 ## [0.2.0] - 2026-12-23
 
 ### Añadido

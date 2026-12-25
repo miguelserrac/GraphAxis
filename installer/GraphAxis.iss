@@ -1,8 +1,8 @@
 ﻿; Instalador de GraphAxis (Inno Setup 6)
-; ISCC.exe /DAppVersion=0.2.0 installer\GraphAxis.iss
+; ISCC.exe /DAppVersion=0.3.0 installer\GraphAxis.iss
 
 #ifndef AppVersion
-  #define AppVersion "0.2.0"
+  #define AppVersion "0.3.0"
 #endif
 #define AppName "GraphAxis"
 #define AppPublisher "Miguel Serra Cortés"
