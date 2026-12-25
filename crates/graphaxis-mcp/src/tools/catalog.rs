@@ -68,6 +68,10 @@ pub(super) fn with_file_roles(mut props: Value) -> Value {
 pub fn catalog() -> Vec<ToolDef> {
     let mut all = analysis_catalog();
     all.extend(study::catalog());
+    all.extend(relations::catalog());
+    all.extend(supply::catalog());
+    all.push(places::catalog());
+    all.push(annotate::catalog());
     all.extend(write::catalog());
     all
 }
@@ -110,7 +114,7 @@ pub(super) fn analysis_catalog() -> Vec<ToolDef> {
         ),
         def(
             "import_graph",
-            "Import a local CSV, TSV, Parquet, JSON, NDJSON, SQLite, GraphML or GEXF file, replacing the open graph. Unspecified column roles are guessed from column names.",
+            "Import a local CSV, TSV, Parquet, JSON, NDJSON, SQLite, Excel (.xlsx, .xls), GraphML or GEXF file, replacing the open graph. Unspecified column roles are guessed from column names.",
             false,
             object(&["path"], with_file_roles(json!({
                 "path": text("Absolute path of the edge table or graph file."),
@@ -183,24 +187,25 @@ pub(super) fn analysis_catalog() -> Vec<ToolDef> {
             "find_shortest_path",
             "Shortest path, or the k shortest simple paths, between two nodes.",
             false,
-            object(&["source", "target"], json!({
+            object(&["source", "target"], supply::with_measure(json!({
                 "source": text("Origin node."),
                 "target": text("Destination node."),
-                "weighted": flag("Use edge weights as costs (Dijkstra) instead of hops (BFS).", false),
+                "weighted": flag("Use edge weights as costs (Dijkstra) instead of hops (BFS). Same as minimize = weight.", false),
                 "k": int("Number of alternative paths.", 1, 20, 1),
                 "highlight": highlight()
-            })),
+            }), None)),
         ),
         def(
             "compute_max_flow",
-            "Maximum flow (Dinic) using edge weights as capacities, with the minimum-cut edges that limit it.",
+            "Maximum flow (Dinic) between one or several sources and targets, with the minimum-cut edges that limit it. Without them, every node with supply feeds every node with demand. Capacities come from the capacity column or, if there is none, from the edge weights.",
             false,
-            object(&["source", "sink"], json!({
-                "source": text("Source node."),
-                "sink": text("Sink node."),
-                "limit": int("Minimum-cut edges to return.", 1, MAX_ROWS as i64, 50),
+            object(&[], supply::with_ends(json!({
+                "source": text("Source node, if there is only one."),
+                "sink": text("Target node, if there is only one."),
+                "offset": int("Rows to skip.", 0, 1_000_000_000, 0),
+                "limit": int("Minimum-cut and saturated edges to return.", 1, MAX_ROWS as i64, 50),
                 "highlight": highlight()
-            })),
+            }))),
         ),
         def(
             "find_critical_points",
@@ -239,13 +244,13 @@ pub(super) fn analysis_catalog() -> Vec<ToolDef> {
             "simulate_node_removal",
             "What-if removal of nodes or edges: drops them on screen and returns the exact change in connectivity, blast radius and, if source and sink are given, maximum flow.",
             false,
-            object(&[], json!({
+            object(&[], supply::with_capacity(json!({
                 "node_ids": ids("Nodes to drop."),
                 "edge_ids": edge_ids("Edge indices to drop."),
                 "add": flag("Add to the current removals instead of replacing them.", false),
                 "source": text("Optional flow source."),
                 "sink": text("Optional flow sink.")
-            })),
+            }))),
         ),
         def(
             "run_resilience_curve",
@@ -279,11 +284,14 @@ pub(super) fn analysis_catalog() -> Vec<ToolDef> {
         ),
         def(
             "style_and_filter",
-            "Change colour or size mapping, palette, layout, active filters or time window. Only the given properties change.",
+            "Switch between graph and map, apply a saved view, or change colour, size or width mapping, palette, layout, active filters or time window. Only the given properties change; a saved view is applied first.",
             false,
             object(&[], json!({
+                "mode": { "type": "string", "enum": ["graph", "map"], "description": "Draw the network as a graph or over the world map, using node coordinates (see resolve_locations)." },
+                "saved_view": text("Name of a saved view to apply; get_graph_summary lists them."),
                 "color_by": text("Node column for colour; empty string for uniform."),
                 "size_by": text("Numeric node column for size; empty string for uniform."),
+                "width_by": text("Numeric edge column for width; empty string for uniform."),
                 "palette": { "type": "string", "enum": palettes, "description": "Sequential palette." },
                 "layout": { "type": "string", "enum": layouts, "description": "Layout to apply." },
                 "edge_opacity": { "type": "number", "minimum": 0, "maximum": 1, "description": "Edge opacity." },

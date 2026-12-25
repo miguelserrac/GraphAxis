@@ -27,9 +27,13 @@ use serde_json::{json, Map, Value};
 use std::{path::PathBuf, sync::Arc};
 
 mod analysis;
+mod annotate;
 mod catalog;
 mod explore;
+mod places;
+mod relations;
 mod study;
+mod supply;
 mod visual;
 mod write;
 
@@ -173,8 +177,16 @@ fn edge_json(g: &Graph, e: u32) -> Value {
     })
 }
 
-fn finding_json(g: &Graph, f: &Finding) -> Value {
-    let mut o = json!({ "kind": f.kind.key() });
+fn finding_json(s: &SharedGraphState, g: &Graph, f: &Finding) -> Value {
+    let mut o = json!({
+        "finding_id": crate::review::finding_id(g, f), "kind": f.kind.key(),
+    });
+    // El recién calculado no trae lo que ya se revisó.
+    let saved = s.findings.iter().find(|x| crate::review::same(x, f));
+    if let Some(x) = saved.filter(|x| x.is_reviewed()) {
+        o["status"] = json!(x.status.key());
+        o["note"] = json!(x.note);
+    }
     for (k, v) in &f.details {
         o[k] = r(*v);
     }
@@ -276,7 +288,24 @@ pub fn call(hub: &Hub, name: &str, args: &Map<String, Value>) -> Result<Outcome,
         "run_centrality" => centrality(hub, &a, &mut note),
         "detect_communities" => communities(hub, &a, &mut note),
         "find_shortest_path" => shortest(hub, &a, &mut note),
-        "compute_max_flow" => max_flow(hub, &a, &mut note),
+        "compute_max_flow" => supply::max_flow(hub, &a, &mut note),
+        "compute_min_cost_flow" => supply::min_cost(hub, &a, &mut note),
+        "simulate_regional_failure" => supply::regional(hub, &a, &mut note),
+        "find_similar_nodes" => {
+            visual = false;
+            relations::similar(hub, &a, &mut note)
+        }
+        "predict_links" => relations::predict(hub, &a, &mut note),
+        "evaluate_link_prediction" => {
+            visual = false;
+            relations::evaluate(hub, &a, &mut note)
+        }
+        "find_duplicates" => {
+            visual = false;
+            relations::duplicates(hub, &a, &mut note)
+        }
+        "resolve_locations" => places::resolve(hub, &a, &mut note),
+        "annotate" => annotate::annotate(hub, &a, &mut note),
         "find_critical_points" => critical(hub, &a, &mut note),
         "detect_cycles" => cycles(hub, &a, &mut note),
         "detect_anomalies" => anomalies(hub, &a, &mut note),

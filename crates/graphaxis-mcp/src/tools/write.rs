@@ -7,12 +7,13 @@ use super::{
 };
 use crate::{
     recovery::{self, Info},
+    relations,
     state::{now, SharedGraphState, VisualCommand},
 };
 use graphaxis_core::{
     generate::{Kind, Spec},
     templates::{self, Template},
-    view::Lang,
+    view::{Lang, Suggestion},
     ColumnType, Edit, Graph, Msg, On, Value as Cell,
 };
 use serde_json::{json, Map, Value};
@@ -95,9 +96,13 @@ pub fn catalog() -> Vec<ToolDef> {
         ),
         def(
             "add_edges",
-            "Add a batch of edges. Self-loops and parallel edges are allowed. All or nothing. Returns the range of new edge ids.",
+            "Add a batch of edges, or accept suggested links from predict_links, which stay marked as suggested. Self-loops and parallel edges are allowed. All or nothing. Returns the range of new edge ids.",
             false,
-            object(&["edges"], json!({
+            object(&[], json!({
+                "accept_suggestions": batch("Current link suggestions to turn into edges.", object(&["source", "target"], json!({
+                    "source": text("One node: id or exact label."),
+                    "target": text("The other node: id or exact label.")
+                }))),
                 "edges": batch("Edges to add.", object(&["source", "target"], json!({
                     "source": text("Origin node: id or exact label."),
                     "target": text("Destination node: id or exact label."),
@@ -132,7 +137,10 @@ pub fn catalog() -> Vec<ToolDef> {
                 }))),
                 "merge": object(&["into", "node_ids"], json!({
                     "into": text("Node that remains."),
-                    "node_ids": ids("Nodes merged into it; their edges are kept.")
+                    "node_ids": ids("Nodes merged into it; their edges are kept."),
+                    "label": text("Label to keep."),
+                    "category": text("Category to keep."),
+                    "attributes": values("Value to keep in each column. By default the remaining node keeps its own, and only its empty fields are filled.")
                 })),
                 "directed": { "type": "boolean", "description": "Make the graph directed or undirected." },
                 "create_columns": create()
@@ -566,8 +574,29 @@ fn add_nodes(hub: &Hub, a: &Args<'_>, note: &mut String) -> ToolResult {
 
 fn add_edges(hub: &Hub, a: &Args<'_>, note: &mut String) -> ToolResult {
     let list = items(a, "edges");
+    let accepted = items(a, "accept_suggestions");
+    if list.is_empty() && accepted.is_empty() {
+        return Err("Provide edges or accept_suggestions.".into());
+    }
     let missing = a.bool("create_missing_nodes", false);
     let mut b = Batch::start(hub)?;
+    let mut links: Vec<Suggestion> = Vec::with_capacity(accepted.len());
+    for (i, x) in accepted.iter().enumerate() {
+        let mut find = || -> Result<Suggestion, String> {
+            let u = b.node(x["source"].as_str().unwrap_or_default())?;
+            let v = b.node(x["target"].as_str().unwrap_or_default())?;
+            let k = relations::key(u, v);
+            let same = |x: &&Suggestion| relations::key(x.source, x.target) == k;
+            if links.iter().any(|x| same(&x)) {
+                return Err("repeated suggestion".into());
+            }
+            let found = b.s.relations.links.iter().find(same).cloned();
+            found.ok_or_else(|| "there is no such suggestion; run predict_links".into())
+        };
+        let x = at("accept_suggestions", i, find())?;
+        links.push(x);
+    }
+    relations::add_suggested(&mut b.e, &links).map_err(english)?;
     b.infer_columns(On::Edges, list, a.bool("create_columns", false))?;
     for (i, x) in list.iter().enumerate() {
         let mut add = || -> Result<(), String> {
@@ -593,14 +622,14 @@ fn add_edges(hub: &Hub, a: &Args<'_>, note: &mut String) -> ToolResult {
         };
         at("edges", i, add())?;
     }
-    let n = list.len();
+    let n = list.len() + links.len();
     let d = b.commit(
         format!("Añadir {}", count(n, "arista", "aristas")),
         format!("Add {}", count(n, "edge", "edges")),
         note,
     )?;
     Ok(json!({
-        "added_edges": n, "created_nodes": d.nodes.len(),
+        "added_edges": n, "accepted_suggestions": links.len(), "created_nodes": d.nodes.len(),
         "edge_id_range": [d.edges.first(), d.edges.last()],
         "nodes": d.now.0, "edges": d.now.1,
     }))
@@ -617,6 +646,7 @@ fn update(hub: &Hub, a: &Args<'_>, note: &mut String) -> ToolResult {
     let mut b = Batch::start(hub)?;
     b.infer_columns(On::Nodes, nodes, create)?;
     b.infer_columns(On::Edges, edges, create)?;
+    b.infer_columns(On::Nodes, merge.map_or(&[], std::slice::from_ref), create)?;
     // Se resuelven antes de renombrar para que valgan los nombres actuales.
     let mut rows = Vec::with_capacity(nodes.len());
     for (i, x) in nodes.iter().enumerate() {
@@ -700,6 +730,14 @@ fn update(hub: &Hub, a: &Args<'_>, note: &mut String) -> ToolResult {
     }
     if let Some((into, others)) = merged {
         b.e.merge_nodes(into, &others).map_err(english)?;
+        if let Some(m) = merge {
+            for role in ["label", "category"] {
+                if let Some(v) = m[role].as_str() {
+                    b.set_role_value(On::Nodes, into, role, v)?;
+                }
+            }
+            b.set_all(On::Nodes, into, m)?;
+        }
         es.push("fusionar nodos".into());
         en.push("merge nodes".into());
     }

@@ -155,7 +155,7 @@ fn a_saved_view_restores_everything_it_shows() {
     assert_eq!(shown, ["Nuevo nombre", &*names[1], &*names[2]]);
     assert!(t.bookmarks[0].in_report);
     t.undo().unwrap();
-    assert!(t.isolated.is_none() && t.filters.is_empty());
+    assert!(t.isolated.is_none() && t.filters.is_empty() && !t.map_mode);
 
     // Con el mismo nombre se sustituye y sigue elegida para el informe.
     t.save_view("sospechosos", [0.0; 2], 1.0);

@@ -24,6 +24,11 @@ impl App {
                     self.auto_fit = true;
                     self.fit(s);
                 }
+                VisualCommand::Camera(center, zoom) => {
+                    self.refresh(s);
+                    self.camera.fly_to(center, zoom);
+                    self.auto_fit = false;
+                }
                 VisualCommand::ApplyLayout => {
                     self.sync_graph(s);
                     let k = s.layout;

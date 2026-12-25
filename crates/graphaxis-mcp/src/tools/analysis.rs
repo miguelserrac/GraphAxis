@@ -117,22 +117,27 @@ pub(super) fn communities(hub: &Hub, a: &Args<'_>, note: &mut String) -> ToolRes
 }
 
 pub(super) fn shortest(hub: &Hub, a: &Args<'_>, note: &mut String) -> ToolResult {
-    let (source, target) = {
-        let s = hub.state.read();
+    let (source, target, by) = {
+        let mut s = hub.state.write();
         let g = graph(&s)?;
-        (
-            node(g, a.str("source").unwrap_or_default())?,
-            node(g, a.str("target").unwrap_or_default())?,
-        )
+        let x = node(g, a.str("source").unwrap_or_default())?;
+        let y = node(g, a.str("target").unwrap_or_default())?;
+        supply::choose_columns(&mut s, a)?;
+        // `weighted` es la forma antigua de pedir el peso.
+        let named = ["cost_column", "time_column", "distance_column"];
+        let by = if a.has("minimize") || named.iter().any(|k| a.str(k).is_some()) {
+            supply::measure(&s, a)?
+        } else if a.bool("weighted", false) {
+            Measure::Weight
+        } else {
+            Measure::Hops
+        };
+        (x, y, by)
     };
     let job = Job::Path {
         source,
         target,
-        by: if a.bool("weighted", false) {
-            Measure::Weight
-        } else {
-            Measure::Hops
-        },
+        by,
         k: a.int("k", 1),
     };
     let paths = run(hub, job)?.paths.unwrap_or_default();
@@ -160,56 +165,7 @@ pub(super) fn shortest(hub: &Hub, a: &Args<'_>, note: &mut String) -> ToolResult
         }
         focus(hub, n, e);
     }
-    Ok(json!({ "reachable": !rows.is_empty(), "paths": rows }))
-}
-
-pub(super) fn max_flow(hub: &Hub, a: &Args<'_>, note: &mut String) -> ToolResult {
-    {
-        let mut s = hub.state.write();
-        let g = graph(&s)?;
-        let x = node(g, a.str("source").unwrap_or_default())?;
-        let y = node(g, a.str("sink").unwrap_or_default())?;
-        s.terminals = (vec![x], vec![y]);
-    }
-    let out = run(hub, Job::MaxFlow)?;
-    let (f, _) = out.flow.ok_or("No result")?;
-    *note = format!("{:.2}", f.value);
-    let (cut, used) = {
-        let s = hub.state.read();
-        let g = graph(&s)?;
-        let cut: Vec<Value> = f
-            .min_cut
-            .iter()
-            .take(a.int("limit", 50))
-            .map(|&e| edge_json(g, e))
-            .collect();
-        let used: Vec<u32> = (0..g.edge_count() as u32)
-            .filter(|&e| f.edge_flow[e as usize] != 0.0)
-            .collect();
-        (cut, used)
-    };
-    let edges_used = used.len();
-    if a.bool("highlight", true) && !used.is_empty() {
-        let mut n: Vec<u32> = {
-            let s = hub.state.read();
-            let g = graph(&s)?;
-            used.iter()
-                .flat_map(|&e| {
-                    [
-                        g.topo.edge_sources[e as usize],
-                        g.topo.edge_targets[e as usize],
-                    ]
-                })
-                .collect()
-        };
-        n.sort_unstable();
-        n.dedup();
-        focus(hub, n, used);
-    }
-    Ok(json!({
-        "max_flow": r(f.value), "min_cut_edges": cut, "min_cut_count": f.min_cut.len(),
-        "edges_with_flow": edges_used, "elapsed_ms": r(out.millis),
-    }))
+    Ok(json!({ "reachable": !rows.is_empty(), "minimized": by.key(), "paths": rows }))
 }
 
 pub(super) fn findings_of(out: &JobOutput) -> &[Finding] {
@@ -254,8 +210,8 @@ pub(super) fn critical(hub: &Hub, a: &Args<'_>, note: &mut String) -> ToolResult
         );
         json!({
             "articulation_count": np, "bridge_count": nb,
-            "articulation_points": p.iter().map(|f| finding_json(g, f)).collect::<Vec<_>>(),
-            "bridges": b.iter().map(|f| finding_json(g, f)).collect::<Vec<_>>(),
+            "articulation_points": p.iter().map(|f| finding_json(&s, g, f)).collect::<Vec<_>>(),
+            "bridges": b.iter().map(|f| finding_json(&s, g, f)).collect::<Vec<_>>(),
         })
     };
     if a.bool("highlight", false) {
@@ -282,7 +238,7 @@ pub(super) fn cycles(hub: &Hub, a: &Args<'_>, note: &mut String) -> ToolResult {
     let rows: Vec<Value> = {
         let s = hub.state.read();
         let g = graph(&s)?;
-        list.iter().map(|f| finding_json(g, f)).collect()
+        list.iter().map(|f| finding_json(&s, g, f)).collect()
     };
     if a.bool("highlight", false) {
         highlight(hub, &list);
@@ -322,7 +278,7 @@ pub(super) fn anomalies(hub: &Hub, a: &Args<'_>, note: &mut String) -> ToolResul
                         *n += 1;
                         *n <= limit
                     })
-                    .map(|f| finding_json(g, f))
+                    .map(|f| finding_json(&s, g, f))
                     .collect();
                 json!({ "found": out.total, "items": rows })
             }
@@ -366,6 +322,7 @@ pub(super) fn removal(hub: &Hub, a: &Args<'_>, note: &mut String) -> ToolResult 
             shown.push(g.topo.edge_sources[e as usize]);
             shown.push(g.topo.edge_targets[e as usize]);
         }
+        supply::choose_columns(&mut s, a)?;
         s.checkpoint("Simular caída", "Simulate removal");
         if let Some(t) = terminals {
             s.terminals = t;

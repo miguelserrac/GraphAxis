@@ -24,6 +24,22 @@ pub fn same(a: &Finding, b: &Finding) -> bool {
     a.kind == b.kind && identity(a) == identity(b)
 }
 
+/// Identificador de un hallazgo mientras no cambien los datos.
+pub fn finding_id(g: &Graph, f: &Finding) -> String {
+    let (kind, nodes, edges) = identity(f);
+    // FNV-1a: basta para distinguirlos y no depende de la plataforma.
+    let mut h = 0xcbf2_9ce4_8422_2325_u64;
+    let mut add = |b: &[u8]| {
+        for x in b.iter().chain(&[0xff]) {
+            h = (h ^ u64::from(*x)).wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    add(kind.key().as_bytes());
+    nodes.iter().for_each(|&u| add(g.id(u).as_bytes()));
+    edges.iter().for_each(|&e| add(&e.to_le_bytes()));
+    format!("{h:016x}")
+}
+
 impl SharedGraphState {
     /// Sustituye los hallazgos de los tipos indicados. Los que vuelven a salir
     /// conservan estado, nota y fijado; los fijados que ya no salen se quedan.
@@ -86,25 +102,31 @@ impl SharedGraphState {
     /// Escribe la nota de un nodo o arista; vacía, la borra. Pasa por el
     /// historial como cualquier otro cambio de datos.
     pub fn annotate(&mut self, on: On, rows: &[u32], text: &str) -> Result<Applied> {
-        let text = text.trim();
-        let v = if text.is_empty() {
-            Value::Null
-        } else {
-            Value::Text(text.to_owned())
-        };
+        let notes: Vec<_> = rows.iter().map(|&r| (on, r, text.to_owned())).collect();
+        self.annotate_all(&notes)
+    }
+
+    /// Varias notas en un solo paso del historial.
+    pub fn annotate_all(&mut self, notes: &[(On, u32, String)]) -> Result<Applied> {
         let (_, a) = self.apply_edit("Editar nota", "Edit note", |e| {
-            match e.column_type(on, column::NOTE) {
-                Some(ColumnType::Text) => {}
-                None => e.add_column(on, column::NOTE, ColumnType::Text)?,
-                Some(_) => {
-                    return Err(Error::invalid(
-                        "Los datos ya tienen una columna «note» que no es de texto",
-                        "The data already has a \"note\" column that is not text",
-                    ))
+            for (on, row, text) in notes {
+                let v = match text.trim() {
+                    "" => Value::Null,
+                    t => Value::Text(t.to_owned()),
+                };
+                match e.column_type(*on, column::NOTE) {
+                    Some(ColumnType::Text) => {}
+                    None => e.add_column(*on, column::NOTE, ColumnType::Text)?,
+                    Some(_) => {
+                        return Err(Error::invalid(
+                            "Los datos ya tienen una columna «note» que no es de texto",
+                            "The data already has a \"note\" column that is not text",
+                        ))
+                    }
                 }
+                e.set(*on, *row, column::NOTE, &v)?;
             }
-            rows.iter()
-                .try_for_each(|&r| e.set(on, r, column::NOTE, &v).map(|_| ()))
+            Ok(())
         })?;
         Ok(a)
     }
@@ -143,6 +165,7 @@ impl SharedGraphState {
     pub fn apply_view(&mut self, i: usize) -> Option<([f32; 2], f32)> {
         let b = self.bookmarks.get(i)?.clone();
         self.checkpoint("Aplicar vista guardada", "Apply saved view");
+        self.switch_mode(b.state.as_ref().is_some_and(|v| v.map));
         self.show_view(&b);
         Some((b.center, b.zoom))
     }

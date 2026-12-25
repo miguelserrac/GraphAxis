@@ -40,6 +40,8 @@ pub enum VisualCommand {
     FlyTo(Vec<u32>),
     /// Encuadra todo el grafo visible.
     FitAll,
+    /// Lleva la cámara a un encuadre guardado: centro y zoom.
+    Camera([f32; 2], f32),
     /// Aplica el layout activo del estado.
     ApplyLayout,
     /// Aviso discreto sobre el lienzo y si lo que cuenta se puede deshacer.

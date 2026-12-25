@@ -1,127 +1,15 @@
 //! Integración del servidor por HTTP y del puente por stdio.
 
-use crossbeam_channel::Receiver;
-use graphaxis_mcp::{schema, Hub, McpConfig, McpServer, SharedGraphState, VisualCommand};
+mod harness;
+
+use graphaxis_mcp::{schema, McpConfig, VisualCommand};
+use harness::{config_dir, start, writable};
 use serde_json::{json, Value};
 use std::{
     io::Write,
     process::{Command, Stdio},
-    sync::{
-        atomic::{AtomicUsize, Ordering},
-        Arc,
-    },
+    sync::atomic::Ordering,
 };
-
-struct Harness {
-    server: McpServer,
-    hub: Hub,
-    rx: Receiver<VisualCommand>,
-    repaints: Arc<AtomicUsize>,
-    agent: ureq::Agent,
-}
-
-fn start(token: &str) -> Harness {
-    start_with(token, false)
-}
-
-/// Servidor con permiso para modificar datos.
-fn writable() -> Harness {
-    start_with("", true)
-}
-
-/// Carpeta de configuración propia de las pruebas.
-fn config_dir() -> &'static std::path::Path {
-    static DIR: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
-    DIR.get_or_init(|| {
-        let d = tempfile::tempdir().unwrap();
-        std::env::set_var("GRAPHAXIS_CONFIG_DIR", d.path());
-        d
-    })
-    .path()
-}
-
-fn start_with(token: &str, allow_write: bool) -> Harness {
-    config_dir();
-    let (tx, rx) = crossbeam_channel::unbounded();
-    let repaints = Arc::new(AtomicUsize::new(0));
-    let r = repaints.clone();
-    let hub = Hub {
-        state: SharedGraphState::new_shared(),
-        commands: tx,
-        repaint: Arc::new(move || {
-            r.fetch_add(1, Ordering::Relaxed);
-        }),
-        allow_write: false,
-    };
-    let cfg = McpConfig {
-        port: 0,
-        token: token.into(),
-        allow_write,
-        ..Default::default()
-    };
-    Harness {
-        server: McpServer::start(&cfg, hub.clone()).unwrap(),
-        hub,
-        rx,
-        repaints,
-        agent: ureq::Agent::config_builder()
-            .proxy(None)
-            .http_status_as_error(false)
-            .build()
-            .into(),
-    }
-}
-
-impl Harness {
-    fn url(&self) -> String {
-        format!("http://{}/mcp", self.server.addr())
-    }
-
-    fn post(&self, body: &str, headers: &[(&str, &str)]) -> (u16, String) {
-        let mut r = self.agent.post(self.url());
-        for (k, v) in headers {
-            r = r.header(*k, *v);
-        }
-        let mut r = r.send(body).unwrap();
-        (r.status().as_u16(), r.body_mut().read_to_string().unwrap())
-    }
-
-    fn rpc(&self, method: &str, params: Value) -> Value {
-        let body = json!({ "jsonrpc": "2.0", "id": 7, "method": method, "params": params });
-        let (code, text) = self.post(&body.to_string(), &[]);
-        assert_eq!(code, 200, "{text}");
-        let v: Value = serde_json::from_str(&text).unwrap();
-        assert_eq!((&v["jsonrpc"], &v["id"]), (&json!("2.0"), &json!(7)));
-        v
-    }
-
-    fn call(&self, name: &str, args: Value) -> Value {
-        let v = self.rpc("tools/call", json!({ "name": name, "arguments": args }));
-        let r = &v["result"];
-        assert_eq!(r["isError"], json!(false), "{name}: {v}");
-        let text = r["content"][0]["text"].as_str().unwrap();
-        // Ninguna respuesta puede volcar el grafo entero.
-        assert!(text.len() < 60_000, "{name}: {} bytes", text.len());
-        assert_eq!(
-            serde_json::from_str::<Value>(text).unwrap(),
-            r["structuredContent"]
-        );
-        r["structuredContent"].clone()
-    }
-
-    fn fails(&self, name: &str, args: Value) -> String {
-        let v = self.rpc("tools/call", json!({ "name": name, "arguments": args }));
-        assert_eq!(v["result"]["isError"], json!(true), "{v}");
-        v["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .to_owned()
-    }
-
-    fn commands(&self) -> Vec<VisualCommand> {
-        self.rx.try_iter().collect()
-    }
-}
 
 #[test]
 fn json_rpc_lifecycle_and_errors() {
@@ -233,6 +121,14 @@ fn catalogue_exposes_valid_schemas() {
             "reset_view",
             "run_structure_analysis",
             "compare_graphs",
+            "find_similar_nodes",
+            "predict_links",
+            "evaluate_link_prediction",
+            "find_duplicates",
+            "compute_min_cost_flow",
+            "simulate_regional_failure",
+            "resolve_locations",
+            "annotate",
             "create_project",
             "add_nodes",
             "add_edges",
@@ -478,7 +374,7 @@ fn stdio_bridge_forwards_to_the_open_window() {
     let h = start("abc");
     let out = bridge(h.server.addr().port(), "abc", SESSION);
     assert_eq!(out.len(), 3, "la notificación no se contesta");
-    assert_eq!(out[1]["result"]["tools"].as_array().unwrap().len(), 30);
+    assert_eq!(out[1]["result"]["tools"].as_array().unwrap().len(), 38);
     assert_eq!(out[2]["result"]["isError"], false);
     // Actuó sobre el estado de esta «ventana», no sobre una nueva.
     assert!(h.hub.state.read().graph.is_some());
@@ -493,14 +389,16 @@ fn stdio_bridge_explains_when_no_window_is_open() {
     let out = bridge(port, "", SESSION);
     assert_eq!(out.len(), 3);
     assert_eq!(out[0]["result"]["serverInfo"]["name"], "graphaxis");
-    assert_eq!(out[1]["result"]["tools"].as_array().unwrap().len(), 30);
+    assert_eq!(out[1]["result"]["tools"].as_array().unwrap().len(), 38);
     assert!(out[2]["error"]["message"]
         .as_str()
         .unwrap()
         .contains("Open the GraphAxis window"));
 }
 
-const WRITERS: [(&str, &str); 9] = [
+const WRITERS: [(&str, &str); 11] = [
+    ("annotate", r#"{"nodes":[{"node_id":"a","note":"x"}]}"#),
+    ("resolve_locations", "{}"),
     ("create_project", r#"{"name":"x"}"#),
     ("add_nodes", r#"{"nodes":[{"id":"x"}]}"#),
     ("add_edges", r#"{"edges":[{"source":"a","target":"b"}]}"#),
@@ -969,6 +867,20 @@ fn every_tool_survives_tiny_graphs() {
                     json!({ "kind": "path", "target": "current", "parameters": { "nodes": 1 } }),
                 ),
                 ("undo", json!({})),
+                ("find_similar_nodes", json!({ "node_id": id })),
+                ("predict_links", json!({})),
+                ("evaluate_link_prediction", json!({})),
+                ("find_duplicates", json!({})),
+                ("compute_min_cost_flow", json!({})),
+                ("compute_max_flow", json!({})),
+                (
+                    "simulate_regional_failure",
+                    json!({ "center_node": id, "radius_km": 10 }),
+                ),
+                ("simulate_regional_failure", json!({ "country": "ES" })),
+                ("resolve_locations", json!({ "dry_run": true })),
+                ("annotate", json!({})),
+                ("style_and_filter", json!({ "mode": "map" })),
             ];
             for m in [
                 "pagerank",

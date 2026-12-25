@@ -86,6 +86,8 @@ struct Step {
     data: Option<Box<DataStep>>,
     /// Posiciones que recupera el paso.
     moved: Vec<(u32, [f32; 2])>,
+    /// Modo que recupera, si el paso cambió entre grafo y mapa.
+    map: Option<bool>,
 }
 
 impl Step {
@@ -273,7 +275,7 @@ impl SharedGraphState {
         let view = self.view();
         // Si el último paso no llegó a cambiar nada, se reutiliza.
         if let Some(s) = self.history.undo.back_mut() {
-            if s.data.is_none() && s.moved.is_empty() && s.view == view {
+            if s.data.is_none() && s.moved.is_empty() && s.map.is_none() && s.view == view {
                 s.label = label;
                 self.history.redo.clear();
                 return;
@@ -284,7 +286,19 @@ impl SharedGraphState {
             view,
             data: None,
             moved: Vec::new(),
+            map: None,
         });
+    }
+
+    /// Cambia entre grafo y mapa como parte del último paso anotado, que lo
+    /// deshará. El selector del lienzo no pasa por aquí: no es una acción.
+    pub fn switch_mode(&mut self, map: bool) {
+        if let Some(s) = self.history.undo.back_mut() {
+            if map != self.map_mode {
+                s.map.get_or_insert(self.map_mode);
+            }
+        }
+        self.map_mode = map;
     }
 
     /// Registra que unos nodos se han movido a mano desde `before`.
@@ -295,6 +309,7 @@ impl SharedGraphState {
             view,
             data: None,
             moved: before,
+            map: None,
         });
         self.touch();
     }
@@ -371,6 +386,7 @@ impl SharedGraphState {
                 after,
             })),
             moved,
+            map: None,
         });
         Ok(Applied {
             nodes,
@@ -641,11 +657,13 @@ impl SharedGraphState {
         let impact = self.impact.take();
         self.set_view(s.view);
         self.impact = impact.filter(|_| self.has_drops());
+        let map = s.map.map(|m| std::mem::replace(&mut self.map_mode, m));
         Ok(Step {
             label: s.label,
             view,
             data,
             moved,
+            map,
         })
     }
 
@@ -654,7 +672,7 @@ impl SharedGraphState {
         let now = self.view();
         while let Some(s) = self.history.undo.pop_back() {
             // Omite los pasos que no llegaron a cambiar nada.
-            if s.data.is_none() && s.moved.is_empty() && s.view == now {
+            if s.data.is_none() && s.moved.is_empty() && s.map.is_none() && s.view == now {
                 continue;
             }
             let label = s.label.clone();

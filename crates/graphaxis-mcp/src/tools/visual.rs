@@ -58,10 +58,33 @@ pub(super) fn style(hub: &Hub, a: &Args<'_>, note: &mut String) -> ToolResult {
             }
         }
     }
+    if let Some(c) = a.str("width_by") {
+        let col = g.edges.data(c);
+        if !col
+            .ok_or_else(|| format!("Unknown edge column \"{c}\"."))?
+            .is_numeric()
+        {
+            return Err(format!("Column \"{c}\" is not numeric."));
+        }
+    }
+    let saved = match a.str("saved_view") {
+        None => None,
+        Some(name) => {
+            let i = s.bookmarks.iter().position(|b| b.name == name);
+            Some(i.ok_or_else(|| {
+                let names: Vec<&str> = s.bookmarks.iter().map(|b| &*b.name).collect();
+                format!(
+                    "There is no saved view \"{name}\". Available: {}",
+                    names.join(", ")
+                )
+            })?)
+        }
+    };
+    let base = saved.and_then(|i| s.bookmarks[i].state.as_deref());
     let mut filters = if a.bool("clear_filters", false) {
         FilterState::default()
     } else {
-        s.filters.clone()
+        base.map_or_else(|| s.filters.clone(), |v| v.filters.clone())
     };
     if let Some(x) = a.range("degree_range") {
         filters.degree = Some(x);
@@ -104,17 +127,31 @@ pub(super) fn style(hub: &Hub, a: &Args<'_>, note: &mut String) -> ToolResult {
     let layout = a.str("layout").and_then(LayoutKind::from_key);
 
     s.checkpoint("Estilo y filtros", "Style and filters");
+    let mut camera = None;
+    if let Some(b) = saved.map(|i| s.bookmarks[i].clone()) {
+        s.switch_mode(b.state.as_ref().is_some_and(|v| v.map));
+        s.show_view(&b);
+        camera = Some((b.center, b.zoom));
+    }
+    if let Some(m) = a.str("mode") {
+        let map = m == "map";
+        if map != s.map_mode {
+            // El encuadre guardado es del otro modo.
+            camera = None;
+        }
+        s.switch_mode(map);
+    }
     let mut done: Vec<&str> = a.0.keys().map(String::as_str).collect();
     done.sort_unstable();
     *note = done.join(", ");
-    for (k, slot) in [("color_by", 0), ("size_by", 1)] {
+    let y = &mut s.style;
+    for (k, slot) in [
+        ("color_by", &mut y.color_by),
+        ("size_by", &mut y.size_by),
+        ("width_by", &mut y.width_by),
+    ] {
         if a.has(k) {
-            let v = a.str(k).map(str::to_owned);
-            if slot == 0 {
-                s.style.color_by = v;
-            } else {
-                s.style.size_by = v;
-            }
+            *slot = a.str(k).map(str::to_owned);
         }
     }
     if let Some(p) = a.str("palette").and_then(Palette::from_key) {
@@ -144,8 +181,11 @@ pub(super) fn style(hub: &Hub, a: &Args<'_>, note: &mut String) -> ToolResult {
         hub.send(VisualCommand::ApplyLayout);
     }
     hub.send(VisualCommand::Refresh);
+    if let Some((center, zoom)) = camera {
+        hub.send(VisualCommand::Camera(center, zoom));
+    }
     let v = s.masks.view(&graph(&s)?.topo);
     Ok(json!({
-        "applied": done, "active_nodes": v.nodes.count(), "active_edges": v.edges.count(),
+        "applied": done, "mode": if s.map_mode { "map" } else { "graph" }, "active_nodes": v.nodes.count(), "active_edges": v.edges.count(),
     }))
 }

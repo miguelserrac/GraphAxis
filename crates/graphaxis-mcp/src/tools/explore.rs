@@ -1,11 +1,13 @@
 //! Resumen, lectura de archivos, búsqueda y vecindades.
 
 use super::*;
+use graphaxis_core::view::ReviewStatus;
 
 pub(super) fn summary(s: &SharedGraphState) -> ToolResult {
     let g = graph(s)?;
     let v = s.masks.view(&g.topo);
     let c = weak_components(&v);
+    let (roles, geo) = (s.supply_roles(), s.geo_columns());
     let columns = |t: &graphaxis_core::Table| -> Vec<Value> {
         t.attributes()
             .take(60)
@@ -33,7 +35,23 @@ pub(super) fn summary(s: &SharedGraphState) -> ToolResult {
         "time_range": s.timeline.as_ref().map(|t| [datetime::format_iso(t.min), datetime::format_iso(t.max)]),
         "communities": s.communities.as_ref().map(|c| json!({ "count": c.info.len(), "modularity": r(c.modularity) })),
         "findings": s.findings.len(),
+        "findings_by_status": ReviewStatus::ALL.iter().map(|k| {
+            let n = s.findings.iter().filter(|f| f.status == *k).count();
+            (k.key().to_owned(), json!(n))
+        }).collect::<Map<_, _>>(),
+        "link_suggestions": s.relations.links.len(),
+        "possible_duplicates": s.relations.duplicates.len(),
+        "saved_views": s.bookmarks.iter().map(|b| json!({
+            "name": b.name, "mode": if b.state.as_ref().is_some_and(|v| v.map) { "map" } else { "graph" },
+            "in_report": b.in_report,
+        })).collect::<Vec<_>>(),
+        "column_roles": {
+            "cost": roles.cost, "time": roles.time, "distance": roles.distance, "capacity": roles.capacity,
+            "supply": roles.supply, "demand": roles.demand,
+            "latitude": geo.lat, "longitude": geo.lon, "city": geo.city, "country": geo.country,
+        },
         "visual": {
+            "mode": if s.map_mode { "map" } else { "graph" }, "width_by": s.style.width_by,
             "layout": s.layout.key(), "color_by": s.style.color_by, "size_by": s.style.size_by,
             "palette": s.style.palette.key(), "filters_active": !s.filters.is_empty(),
             "focused_nodes": s.focus.nodes.len(),
