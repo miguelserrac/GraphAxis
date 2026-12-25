@@ -5,6 +5,7 @@ pub mod inspector;
 pub mod left;
 pub mod places;
 pub mod relations;
+pub mod review;
 pub mod status;
 pub mod supply;
 pub mod top;
@@ -71,6 +72,7 @@ impl App {
                 });
             self.settings.drawer_open = open;
         }
+        self.settle_note(s);
         let canvas = Frame::new().fill(t.canvas).stroke(Stroke::NONE);
         CentralPanel::no_frame()
             .frame(canvas)

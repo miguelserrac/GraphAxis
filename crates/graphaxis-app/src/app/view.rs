@@ -117,6 +117,7 @@ impl App {
 
     pub fn show_finding(&mut self, s: &mut SharedGraphState, i: usize) {
         if let Some(f) = s.findings.get(i).cloned() {
+            self.forms.review.open = Some(f.clone());
             self.focus(s, f.nodes, f.edges);
         }
     }

@@ -250,6 +250,9 @@ pub struct Project {
     pub dropped_edges: Vec<u32>,
     #[serde(default)]
     pub findings: Vec<Finding>,
+    /// Hallazgos revisados que el último cálculo no devolvió.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reviewed: Vec<Finding>,
     /// Nodos que la física no desplaza.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pinned: Vec<u32>,
@@ -319,9 +322,11 @@ impl Project {
         p.dropped_nodes.retain(|&u| (u as usize) < n);
         p.dropped_edges.retain(|&e| (e as usize) < m);
         p.pinned.retain(|&u| (u as usize) < n);
-        p.findings.retain(|f| {
+        let whole = |f: &Finding| {
             f.nodes.iter().all(|&u| (u as usize) < n) && f.edges.iter().all(|&e| (e as usize) < m)
-        });
+        };
+        p.findings.retain(whole);
+        p.reviewed.retain(whole);
         let same: Vec<u32> = (0..n as u32).collect();
         p.relations.follow(&same);
         Ok(Loaded {

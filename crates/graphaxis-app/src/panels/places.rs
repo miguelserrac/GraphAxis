@@ -6,6 +6,7 @@ use super::{
 };
 use crate::{
     app::{App, Cmd},
+    help::{self, Topic},
     icons::Icon,
     names,
     panels::status::thousands,
@@ -131,13 +132,14 @@ impl App {
             .size(11.0)
             .color(t.muted),
         );
-        if Btn::new(l.t("Buscar por ciudad y país", "Find by city and country"))
-            .with(Icon::Search)
-            .kind(Kind::Primary)
-            .full()
-            .show(ui)
-            .clicked()
-        {
+        if help::row(ui, Topic::Places, l, 24.0, |ui| {
+            Btn::new(l.t("Buscar por ciudad y país", "Find by city and country"))
+                .with(Icon::Search)
+                .kind(Kind::Primary)
+                .full()
+                .show(ui)
+                .clicked()
+        }) {
             self.exec(s, Cmd::Resolve);
         }
         if missing > 0
@@ -149,7 +151,8 @@ impl App {
         {
             self.open_table(Tab::Places);
         }
-        if Btn::new(l.t("Calcular distancias (km)", "Calculate distances (km)"))
+        if help::row(ui, Topic::Distance, l, 24.0, |ui| {
+            Btn::new(l.t("Calcular distancias (km)", "Calculate distances (km)"))
             .with(Icon::Edge)
             .full()
             .hint(l.t(
@@ -158,7 +161,7 @@ impl App {
             ))
             .show(ui)
             .clicked()
-        {
+        }) {
             self.exec(s, Cmd::Distances);
         }
     }

@@ -185,11 +185,11 @@ pub fn catalog() -> Vec<ToolDef> {
         ),
         def(
             "save_project",
-            "Save the project to a .graphaxis file, or export the canvas as SVG, the data and results as an Excel workbook, or the active comparison as CSV.",
+            "Save the project to a .graphaxis file, or export the canvas as SVG or PNG, the audit report as HTML or Markdown (with the saved views chosen for it), the data and results as an Excel workbook, or the active comparison as CSV.",
             true,
             object(&[], json!({
                 "path": text("Absolute path. Omit it to save the project where it already is."),
-                "format": super::choice("File format.", &["graphaxis", "svg", "xlsx", "comparison_csv"], "graphaxis"),
+                "format": super::choice("File format.", &["graphaxis", "svg", "png", "html", "md", "xlsx", "comparison_csv"], "graphaxis"),
                 "overwrite": flag("Replace an existing file other than the open project.", false)
             })),
         ),
@@ -945,7 +945,7 @@ fn save(hub: &Hub, a: &Args<'_>, note: &mut String) -> ToolResult {
         return Err("The file already exists. Set overwrite to replace it.".into());
     }
     match format {
-        "svg" => export_svg(hub, &path)?,
+        "svg" | "png" | "html" | "md" => from_window(hub, format, &path)?,
         "comparison_csv" => export_changes(hub, &path)?,
         "xlsx" => {
             let job = {
@@ -995,9 +995,13 @@ fn export_changes(hub: &Hub, path: &Path) -> Result<(), String> {
 }
 
 /// La ventana compone el dibujo, con la misma vista que en pantalla.
-fn export_svg(hub: &Hub, path: &Path) -> Result<(), String> {
+fn from_window(hub: &Hub, format: &str, path: &Path) -> Result<(), String> {
     let (tx, rx) = crossbeam_channel::bounded(1);
-    hub.send(VisualCommand::ExportSvg(path.to_owned(), tx));
+    hub.send(VisualCommand::Export(
+        format.to_owned(),
+        path.to_owned(),
+        tx,
+    ));
     rx.recv_timeout(WINDOW_TIMEOUT).map_err(|_| {
         "The GraphAxis window did not answer. Make sure it is open and not minimised.".to_owned()
     })?

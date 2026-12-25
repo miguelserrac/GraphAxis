@@ -1,10 +1,11 @@
 //! Inspector derecho: selección, impacto, curvas y hallazgos.
 
 use crate::{
-    app::{finding_title, App, Cmd},
+    app::{App, Cmd},
     canvas::color,
     chart,
     editors::{draft_field, value_field},
+    help::{self, Topic},
     icons::Icon,
     names,
     panels::{relations::origin_name, status::thousands},
@@ -12,14 +13,14 @@ use crate::{
     widgets::{self, card, field, kv, kv_color, section, swatch, Btn, Kind},
 };
 use egui::{Align, CursorIcon, Frame, Id, Layout, Margin, RichText, ScrollArea, Sense, Ui};
-use graphaxis_algo::report::{details_text, finding_name, fmt_num, strategy_color, strategy_name};
+use graphaxis_algo::report::{fmt_num, strategy_color, strategy_name};
 use graphaxis_core::{
-    edit::On, sheet::Field, view::Lang, ColumnData, ColumnKind, ColumnType, Graph, Table, Value,
+    edit::On,
+    sheet::Field,
+    view::{column::NOTE, Lang},
+    ColumnData, ColumnKind, ColumnType, Graph, Table, Value,
 };
 use graphaxis_mcp::SharedGraphState;
-
-/// Hallazgos listados en el inspector; la tabla inferior los muestra todos.
-const MAX_FINDINGS: usize = 40;
 
 pub fn cell(c: &ColumnData, row: u32, l: Lang) -> String {
     match c {
@@ -172,6 +173,7 @@ impl App {
             }
         });
         self.data_card(ui, s, g, On::Nodes, &[u], focus);
+        self.note_section(ui, s, g, On::Nodes, u);
         self.simulate_button(
             ui,
             s,
@@ -272,8 +274,12 @@ impl App {
                 });
             }
             // Una columna «weight» importada repite el peso de arriba.
+            // y la nota tiene su propio campo.
+            let note = |c: &graphaxis_core::table::Column| {
+                !many && &*c.name == NOTE && matches!(*c.data, ColumnData::Text(_))
+            };
             let twin = |c: &str| on == On::Edges && c == "weight";
-            for c in table.attributes().filter(|c| !twin(&c.name)) {
+            for c in table.attributes().filter(|c| !twin(&c.name) && !note(c)) {
                 let id = key.with(&*c.name);
                 first = first.or(Some(id));
                 let role = role_name(g, on, &c.name, l);
@@ -547,6 +553,7 @@ impl App {
             ui.label(RichText::new(x).color(Tokens::of(ui).warn_text()));
         }
         self.data_card(ui, s, g, On::Edges, &[e], focus);
+        self.note_section(ui, s, g, On::Edges, e);
         let dropped = s.masks.dropped_edges.get(e);
         let text = if dropped {
             l.t("Restaurar arista", "Restore edge")
@@ -617,7 +624,8 @@ impl App {
         let l = self.lang();
         let t = Tokens::of(ui);
         self.scenario_card(ui, s, g);
-        section(ui, l.t("Impacto de la simulación", "Simulation impact"));
+        let title = l.t("Impacto de la simulación", "Simulation impact");
+        help::section(ui, title, Topic::Removal, l);
         if self.progress_row(ui, "impact", l.t("Calculando impacto", "Computing impact")) {
             return;
         }
@@ -700,7 +708,8 @@ impl App {
         }
         let l = self.lang();
         let t = Tokens::of(ui);
-        section(ui, l.t("Resiliencia", "Resilience"));
+        let title = l.t("Resiliencia", "Resilience");
+        help::section(ui, title, Topic::Percolation, l);
         card(ui, |ui| {
             chart::percolation(ui, &s.curves, l);
             for c in &s.curves {
@@ -721,100 +730,6 @@ impl App {
             }
         });
     }
-
-    fn findings(&mut self, ui: &mut Ui, s: &mut SharedGraphState, g: &Graph) {
-        let l = self.lang();
-        let t = Tokens::of(ui);
-        section(
-            ui,
-            &format!(
-                "{} ({})",
-                l.t("Hallazgos de auditoría", "Audit findings"),
-                s.findings.len()
-            ),
-        );
-        if s.findings.is_empty() {
-            widgets::empty(
-                ui,
-                l.t(
-                    "Ejecuta un análisis en la pestaña Auditoría",
-                    "Run an analysis in the Audit tab",
-                ),
-            );
-            return;
-        }
-        let (mut open, mut pin) = (None, None);
-        // Los fijados aparecen siempre al principio.
-        let mut order: Vec<usize> = (0..s.findings.len()).collect();
-        order.sort_by_key(|&i| !s.findings[i].pinned);
-        for &i in order.iter().take(MAX_FINDINGS) {
-            let f = &s.findings[i];
-            let r = Frame::new()
-                .fill(t.card)
-                .stroke(egui::Stroke::new(1.0, t.border))
-                .corner_radius(theme::RADIUS)
-                .inner_margin(Margin::symmetric(9, 6))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.spacing_mut().item_spacing.y = 1.0;
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(finding_name(f.kind, l))
-                                .size(10.5)
-                                .color(t.warn_text()),
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let hint = if f.pinned {
-                                l.t("Desfijar", "Unpin")
-                            } else {
-                                l.t("Fijar", "Pin")
-                            };
-                            if Btn::icon(Icon::Pin)
-                                .active(f.pinned)
-                                .height(19.0)
-                                .hint(hint)
-                                .show(ui)
-                                .clicked()
-                            {
-                                pin = Some(i);
-                            }
-                        });
-                    });
-                    ui.add(egui::Label::new(finding_title(g, f, l)).truncate());
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(details_text(f, l)).size(10.5).color(t.text2),
-                        )
-                        .truncate(),
-                    );
-                })
-                .response;
-            // La zona de clic no cubre el botón de fijar.
-            let area = r.rect.with_max_x(r.rect.right() - 34.0);
-            let body = ui.interact(
-                area,
-                ui.scope_id().with(("open-finding", i)),
-                Sense::click(),
-            );
-            if body.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                open = Some(i);
-            }
-        }
-        if s.findings.len() > MAX_FINDINGS
-            && Btn::new(l.t("Ver todos en la tabla", "See all in the table"))
-                .kind(Kind::Ghost)
-                .show(ui)
-                .clicked()
-        {
-            self.settings.drawer_open = true;
-            self.table.tab = crate::panels::drawer::Tab::Findings;
-        }
-        if let Some(i) = pin {
-            self.pin(s, i);
-        } else if let Some(i) = open {
-            self.show_finding(s, i);
-        }
-    }
 }
 
 fn properties(ui: &mut Ui, table: &Table, row: u32, kind: ColumnKind, title: &str, l: Lang) {
@@ -830,7 +745,11 @@ fn properties(ui: &mut Ui, table: &Table, row: u32, kind: ColumnKind, title: &st
     card(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 1.0;
         for c in it {
-            kv(ui, &names::column(&c.name, l), &cell(&c.data, row, l));
+            let (name, value) = (names::column(&c.name, l), cell(&c.data, row, l));
+            match Topic::of_column(&c.name) {
+                Some(k) => help::row(ui, k, l, 18.0, |ui| kv(ui, &name, &value)),
+                None => kv(ui, &name, &value),
+            }
         }
     });
 }

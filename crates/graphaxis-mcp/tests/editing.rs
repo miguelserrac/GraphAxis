@@ -155,6 +155,8 @@ fn deleting_remaps_everything_and_undo_restores_it() {
         name: "x".into(),
         center: [1.0, 2.0],
         zoom: 1.0,
+        state: None,
+        in_report: false,
     });
     s.findings.push(Finding {
         kind: FindingKind::Cycle,
@@ -163,6 +165,8 @@ fn deleting_remaps_everything_and_undo_restores_it() {
         nodes: vec![last, last - 1],
         edges: vec![],
         pinned: true,
+        status: Default::default(),
+        note: String::new(),
     });
     let (hash, findings, before) = (content(&s), s.findings.clone(), s.positions());
     let (id, revision, load) = (

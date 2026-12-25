@@ -505,7 +505,7 @@ impl App {
     fn export_dialog(
         &mut self,
         ui: &mut Ui,
-        s: &SharedGraphState,
+        s: &mut SharedGraphState,
         mut f: Format,
         mut x: u32,
     ) -> Next {
@@ -519,6 +519,16 @@ impl App {
             if widgets::radio(ui, f == k, k.name(l)).clicked() {
                 f = k;
             }
+        }
+        if matches!(f, Format::Html | Format::Markdown) && !s.bookmarks.is_empty() {
+            section(ui, l.t("Vistas en el informe", "Views in the report"));
+            ScrollArea::vertical().max_height(120.0).show(ui, |ui| {
+                for b in &mut s.bookmarks {
+                    if widgets::check(ui, &mut b.in_report, &b.name).changed() {
+                        s.dirty = true;
+                    }
+                }
+            });
         }
         if f == Format::Png {
             ui.add_space(4.0);

@@ -10,7 +10,7 @@ use graphaxis_core::{
     compare::{Change, Comparison},
     datetime,
     edit::On,
-    view::{column, metric, Finding, FindingKind, Lang},
+    view::{column, metric, Finding, FindingKind, Lang, ReviewStatus},
     Graph, GraphView,
 };
 use std::fmt::Write;
@@ -28,6 +28,8 @@ pub struct ReportInput<'a> {
     pub findings: &'a [Finding],
     pub impact: Option<&'a Impact>,
     pub curves: &'a [Curve],
+    /// Vistas elegidas por quien audita.
+    pub views: &'a [ReportView],
     /// Nombre y contenido del grafo de referencia, y diferencias con él.
     pub compare: Option<(&'a str, &'a Graph, &'a Comparison)>,
     pub top: usize,
@@ -35,7 +37,17 @@ pub struct ReportInput<'a> {
     pub accent: [u8; 3],
 }
 
+/// Vista guardada tal y como se veía.
+pub struct ReportView {
+    pub name: String,
+    /// Modo, colores, filtros y demás, ya traducidos.
+    pub rows: Vec<(String, String)>,
+    /// Imagen PNG; solo aparece en el informe HTML.
+    pub png: Option<Vec<u8>>,
+}
+
 enum Block {
+    Image(Vec<u8>, String),
     H1(String),
     H2(String),
     H3(String),
@@ -294,6 +306,80 @@ fn suggested(r: &ReportInput<'_>, b: &mut Vec<Block>) {
     }
 }
 
+/// Notas escritas en nodos y aristas.
+fn notes(r: &ReportInput<'_>, b: &mut Vec<Block>) {
+    let (g, l) = (r.graph, r.lang);
+    let s = |es: &str, en: &str| l.t(es, en).to_owned();
+    let mut rows = Vec::new();
+    let text = |t: &graphaxis_core::Table| {
+        let c = t.data(column::NOTE)?;
+        matches!(**c, graphaxis_core::ColumnData::Text(_)).then(|| c.clone())
+    };
+    if let Some(c) = text(&g.nodes) {
+        let list = (0..g.node_count() as u32).filter(|&u| !c.is_null(u));
+        rows.extend(list.map(|u| vec![g.label(u).to_owned(), c.text(u)]));
+    }
+    if let Some(c) = text(&g.edges) {
+        for e in (0..g.edge_count() as u32).filter(|&e| !c.is_null(e)) {
+            let i = e as usize;
+            let (a, z) = (g.topo.edge_sources[i], g.topo.edge_targets[i]);
+            rows.push(vec![format!("{} → {}", g.label(a), g.label(z)), c.text(e)]);
+        }
+    }
+    if rows.is_empty() {
+        return;
+    }
+    b.push(Block::H2(s("Notas", "Notes")));
+    let total = rows.len();
+    rows.truncate(500);
+    b.push(Block::Table(
+        vec![s("Elemento", "Item"), s("Nota", "Note")],
+        rows,
+    ));
+    if total > 500 {
+        b.push(Block::Text(format!("… (+{})", total - 500)));
+    }
+}
+
+fn views(r: &ReportInput<'_>, b: &mut Vec<Block>) {
+    if r.views.is_empty() {
+        return;
+    }
+    let l = r.lang;
+    b.push(Block::H2(l.t("Vistas elegidas", "Selected views").into()));
+    for v in r.views {
+        b.push(Block::H3(v.name.clone()));
+        if let Some(p) = &v.png {
+            b.push(Block::Image(p.clone(), v.name.clone()));
+        }
+        let rows = v.rows.iter().map(|(k, v)| vec![k.clone(), v.clone()]);
+        b.push(Block::Table(
+            vec![
+                l.t("Propiedad", "Property").into(),
+                l.t("Valor", "Value").into(),
+            ],
+            rows.collect(),
+        ));
+    }
+}
+
+/// Base64 estándar, para incrustar imágenes en el HTML.
+fn base64(data: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut o = String::with_capacity(data.len().div_ceil(3) * 4);
+    for c in data.chunks(3) {
+        let n = (0..3).fold(0u32, |n, i| (n << 8) | u32::from(*c.get(i).unwrap_or(&0)));
+        for i in 0..4 {
+            if i <= c.len() {
+                o.push(char::from(ABC[((n >> (18 - 6 * i)) & 63) as usize]));
+            } else {
+                o.push('=');
+            }
+        }
+    }
+    o
+}
+
 fn comparison(r: &ReportInput<'_>, b: &mut Vec<Block>) {
     let Some((name, old, c)) = r.compare else {
         return;
@@ -508,6 +594,7 @@ fn build(r: &ReportInput<'_>) -> Vec<Block> {
                 .collect(),
         ));
     }
+    views(r, &mut b);
     structure(r, &mut b);
     suggested(r, &mut b);
     b.push(Block::H2(s("Hallazgos de auditoría", "Audit findings")));
@@ -517,6 +604,14 @@ fn build(r: &ReportInput<'_>) -> Vec<Block> {
             "No findings recorded. Run the Audit & Risk analyses to include them.",
         )));
     }
+    if r.findings.iter().any(Finding::is_reviewed) {
+        let count = |k| r.findings.iter().filter(|f| f.status == k).count();
+        let rows = ReviewStatus::ALL.map(|k| vec![k.name(l).into(), count(k).to_string()]);
+        b.push(Block::Table(
+            vec![s("Estado", "Status"), s("Hallazgos", "Findings")],
+            rows.to_vec(),
+        ));
+    }
     let mut kinds: Vec<FindingKind> = Vec::new();
     for f in r.findings {
         if !kinds.contains(&f.kind) {
@@ -524,21 +619,48 @@ fn build(r: &ReportInput<'_>) -> Vec<Block> {
         }
     }
     for k in kinds {
-        let list: Vec<&Finding> = r.findings.iter().filter(|f| f.kind == k).collect();
+        let mut list: Vec<&Finding> = r.findings.iter().filter(|f| f.kind == k).collect();
+        // Lo ya revisado va delante y siempre aparece entero.
+        list.sort_by_key(|f| match f.status {
+            ReviewStatus::Confirmed => 0,
+            ReviewStatus::Reviewed => 1,
+            ReviewStatus::Dismissed => 2,
+            ReviewStatus::Pending if !f.note.is_empty() => 3,
+            ReviewStatus::Pending => 4,
+        });
+        let shown = list.iter().filter(|f| f.is_reviewed()).count().max(25);
         b.push(Block::H3(format!(
             "{} ({})",
             finding_name(k, l),
             list.len()
         )));
         b.push(Block::Table(
-            vec!["#".into(), s("Nodos", "Nodes"), s("Detalle", "Detail")],
+            vec![
+                "#".into(),
+                s("Nodos", "Nodes"),
+                s("Detalle", "Detail"),
+                s("Estado", "Status"),
+                s("Nota", "Note"),
+            ],
             list.iter()
-                .take(25)
+                .take(shown)
                 .enumerate()
-                .map(|(i, f)| vec![(i + 1).to_string(), nodes_text(g, f), details_text(f, l)])
+                .map(|(i, f)| {
+                    vec![
+                        (i + 1).to_string(),
+                        nodes_text(g, f),
+                        details_text(f, l),
+                        f.status.name(l).into(),
+                        f.note.clone(),
+                    ]
+                })
                 .collect(),
         ));
+        if list.len() > shown {
+            b.push(Block::Text(format!("… (+{})", list.len() - shown)));
+        }
     }
+    notes(r, &mut b);
     if r.impact.is_some() || !r.curves.is_empty() {
         b.push(Block::H2(s("Resiliencia", "Resilience")));
     }
@@ -707,7 +829,7 @@ pub fn markdown(r: &ReportInput<'_>) -> String {
             Block::H3(t) => writeln!(o, "### {t}\n"),
             Block::Text(t) => writeln!(o, "{t}\n"),
             // El gráfico solo existe en HTML; la tabla siguiente lleva los datos.
-            Block::Chart(_) => Ok(()),
+            Block::Chart(_) | Block::Image(..) => Ok(()),
             Block::Table(h, rows) => {
                 let line = |c: &[String]| {
                     let c: Vec<String> = c.iter().map(|s| md_cell(s)).collect();
@@ -736,7 +858,7 @@ h1{font-size:24px;color:var(--accent);margin:0 0 8px}h2{font-size:18px;margin:32
 h3{font-size:15px;margin:20px 0 6px;color:#515C6B}p{color:#515C6B;overflow-wrap:anywhere}\
 table{border-collapse:collapse;width:100%;font-size:13px;font-variant-numeric:tabular-nums}\
 th,td{text-align:left;padding:6px 10px;border-bottom:1px solid #D9DFE7;overflow-wrap:anywhere}th{color:#515C6B;font-weight:600}\
-svg{width:100%;height:auto;margin:8px 0}";
+svg,img{width:100%;height:auto;margin:8px 0}";
 
 pub fn html(r: &ReportInput<'_>) -> String {
     let title = html_esc(&r.graph.name);
@@ -754,6 +876,12 @@ pub fn html(r: &ReportInput<'_>) -> String {
             Block::H3(t) => writeln!(o, "<h3>{}</h3>", html_esc(&t)),
             Block::Text(t) => writeln!(o, "<p>{}</p>", html_esc(&t)),
             Block::Chart(svg) => writeln!(o, "{svg}"),
+            Block::Image(png, alt) => writeln!(
+                o,
+                "<img alt=\"{}\" src=\"data:image/png;base64,{}\">",
+                html_esc(&alt),
+                base64(&png)
+            ),
             Block::Table(h, rows) => {
                 let cells = |tag: &str, c: &[String]| -> String {
                     let c: Vec<String> = c

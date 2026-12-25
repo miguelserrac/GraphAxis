@@ -82,6 +82,7 @@ fn accepting_marks_the_edge_and_undo_brings_the_suggestion_back() {
         findings: &[],
         impact: None,
         curves: &[],
+        views: &[],
         compare: None,
         top: 5,
         accent: [0, 0, 0],

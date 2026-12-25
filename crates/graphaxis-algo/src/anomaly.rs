@@ -467,6 +467,8 @@ fn finding(
         nodes,
         edges,
         pinned: false,
+        status: Default::default(),
+        note: String::new(),
     }
 }
 

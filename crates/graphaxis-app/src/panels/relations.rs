@@ -4,6 +4,7 @@ use super::drawer::{builder, text, title, Tab, ROW};
 use crate::{
     app::{App, Cmd},
     dialogs::{footer, title as dialog_title, Dialog, Next},
+    help::{self, Topic},
     icons::Icon,
     names,
     panels::status::thousands,
@@ -123,7 +124,9 @@ impl App {
         section(ui, l.t("Enlaces probables", "Likely links"));
         note(ui, disclaimer(l));
         card(ui, |ui| {
-            field(ui, l.t("Medida", "Measure"), |ui| {
+            // A todo el ancho: los nombres no caben junto a un rótulo.
+            let topic = Topic::of_similarity(self.forms.links.metric);
+            help::row(ui, topic, l, 24.0, |ui| {
                 let w = ui.available_width();
                 combo(
                     ui,
@@ -176,7 +179,8 @@ impl App {
             }
         });
 
-        section(ui, l.t("Nodos parecidos", "Similar nodes"));
+        let title = l.t("Nodos parecidos", "Similar nodes");
+        help::section(ui, title, Topic::Similar, l);
         let one = s.selection.len() == 1;
         if !one {
             note(

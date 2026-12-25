@@ -37,6 +37,7 @@ impl App {
         self.forms.links.forget();
         self.forms.places.forget();
         self.forms.zone.forget();
+        self.forms.review = ReviewForm::default();
         self.forms.group = GroupForm::default();
         self.options.clear();
         self.recalc = Recalc::default();

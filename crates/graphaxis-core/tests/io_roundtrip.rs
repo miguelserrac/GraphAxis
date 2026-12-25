@@ -125,6 +125,7 @@ fn project(g: &Graph, data: Option<Snapshot>, source: Source) -> Project {
         bookmarks: vec![],
         dropped_nodes: vec![1, 9_999_999],
         dropped_edges: vec![],
+        reviewed: vec![],
         findings: vec![],
         pinned: vec![1],
         stale: Default::default(),

@@ -5,6 +5,7 @@ use super::*;
 impl App {
     pub fn exec(&mut self, s: &mut SharedGraphState, c: Cmd) {
         self.ctx.request_repaint();
+        self.commit_note(s);
         // Sustituir el grafo descarta el trabajo: se pide confirmación.
         let replaces = matches!(
             c,
@@ -159,14 +160,10 @@ impl App {
                     "" => format!("{} {}", self.t("Vista", "View"), s.bookmarks.len() + 1),
                     t => t.to_owned(),
                 };
-                s.bookmarks.push(CameraBookmark {
-                    name,
-                    center: self.camera.center,
-                    zoom: self.camera.zoom,
-                });
+                s.save_view(&name, self.camera.center, self.camera.zoom);
                 self.forms.bookmark.clear();
-                s.dirty = true;
             }
+            Cmd::View(i) => self.show_saved(s, i),
             Cmd::Go(u) => {
                 s.focus = Default::default();
                 self.select(s, Some(u), false);

@@ -56,6 +56,7 @@ impl SharedGraphState {
             dropped_nodes: self.masks.dropped_nodes.iter().collect(),
             dropped_edges: self.masks.dropped_edges.iter().collect(),
             findings: self.findings.clone(),
+            reviewed: self.reviewed.clone(),
             pinned: self.pinned.iter().collect(),
             // Sin datos no se guardan métricas y no hay nada que marcar.
             stale: if embed {
@@ -97,6 +98,7 @@ impl SharedGraphState {
         self.apply_filters();
         self.set_dropped(&p.dropped_nodes, &p.dropped_edges);
         self.findings = p.findings;
+        self.reviewed = p.reviewed;
         self.set_pinned_mask(&p.pinned);
         self.stale = p.stale;
         self.relations = p.relations;

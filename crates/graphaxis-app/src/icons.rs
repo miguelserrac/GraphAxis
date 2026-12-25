@@ -50,6 +50,7 @@ pub enum Icon {
     Text,
     Map,
     Filter,
+    Help,
 }
 
 /// Dibuja `icon` centrado en `rect`.
@@ -279,6 +280,21 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&[(13.6, 11.6), (10.0, 13.2), (6.0, 11.6), (2.4, 13.2)]);
             line(&[(2.4, 13.2), (2.4, 4.4), (6.0, 2.8), (6.0, 11.6)]);
             line(&[(10.0, 4.4), (10.0, 13.2)]);
+        }
+        Icon::Help => {
+            p.circle_stroke(at(8.0, 8.0), 6.2 * k, s);
+            line(&[
+                (6.1, 6.6),
+                (6.4, 5.4),
+                (7.3, 4.8),
+                (8.6, 4.8),
+                (9.6, 5.5),
+                (9.8, 6.6),
+                (9.2, 7.6),
+                (8.0, 8.4),
+                (8.0, 9.4),
+            ]);
+            p.circle_filled(at(8.0, 11.3), 0.8 * k, color);
         }
         Icon::Filter => {
             line(&[(2.6, 3.6), (13.4, 3.6)]);

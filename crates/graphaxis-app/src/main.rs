@@ -10,6 +10,7 @@ mod dialogs;
 mod edit;
 mod editors;
 mod export;
+mod help;
 mod icons;
 mod interact;
 mod map;

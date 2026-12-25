@@ -58,6 +58,7 @@ struct Analysis {
     edges: Vec<Column>,
     notes: HashMap<String, MetricNote>,
     findings: Vec<Finding>,
+    reviewed: Vec<Finding>,
     communities: Option<CommunitySummary>,
     impact: Option<Impact>,
     curves: Vec<Curve>,
@@ -221,6 +222,7 @@ impl SharedGraphState {
             edges: g.map(|g| metrics(&g.edges)).unwrap_or_default(),
             notes: self.notes.clone(),
             findings: self.findings.clone(),
+            reviewed: self.reviewed.clone(),
             communities: self.communities.clone(),
             impact: self.impact.clone(),
             curves: self.curves.clone(),
@@ -246,6 +248,7 @@ impl SharedGraphState {
         self.analysis_epoch = a.epoch;
         self.notes = a.notes;
         self.findings = a.findings;
+        self.reviewed = a.reviewed;
         self.communities = a.communities;
         self.impact = a.impact;
         self.curves = a.curves;
@@ -445,6 +448,7 @@ impl SharedGraphState {
             self.masks.dropped_edges.iter().collect(),
         );
         let pinned: Vec<u32> = self.pinned.iter().collect();
+        self.follow_views(&graph, &nf);
         if let Some(i) = &self.isolated {
             // Lo recién creado se ve aunque haya una vista aislada.
             let mut v = follow(i, &nf);
@@ -453,12 +457,14 @@ impl SharedGraphState {
             self.isolated = (!v.is_empty()).then(|| Arc::new(v));
         }
         if !nodes.is_identity() || !edges.is_identity() {
-            self.findings.retain_mut(|f| {
+            let mut keep = |f: &mut Finding| {
                 let (a, b) = (follow(&f.nodes, &nf), follow(&f.edges, &ef));
                 let whole = a.len() == f.nodes.len() && b.len() == f.edges.len();
                 (f.nodes, f.edges) = (a, b);
                 whole
-            });
+            };
+            self.findings.retain_mut(&mut keep);
+            self.reviewed.retain_mut(&mut keep);
             if let (Some(c), Some(d)) = (
                 &mut self.communities,
                 graph.nodes.data(metric::COMMUNITY).cloned(),
@@ -791,8 +797,7 @@ impl SharedGraphState {
                 g.edges.remove(m);
             }
         }
-        self.findings
-            .retain(|f| f.pinned || !stale.findings.contains(&f.kind));
+        self.retire_findings(&stale.findings);
         if stale.metrics.contains(metric::COMMUNITY) {
             self.communities = None;
             self.filters.communities.clear();

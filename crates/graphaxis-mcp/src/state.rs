@@ -46,8 +46,9 @@ pub enum VisualCommand {
     Notice(String, bool),
     /// El proyecto se ha guardado en este archivo.
     Saved(PathBuf),
-    /// Exporta lo que se ve a un SVG y contesta al terminar.
-    ExportSvg(PathBuf, Sender<Result<(), String>>),
+    /// Exporta en el formato de esa extensión algo que solo puede dibujar la
+    /// ventana y contesta al terminar.
+    Export(String, PathBuf, Sender<Result<(), String>>),
 }
 
 /// Entrada de la pestaña «Registro MCP».
@@ -145,6 +146,9 @@ pub struct SharedGraphState {
     pub scenario: Option<Scenario>,
     pub timeline: Option<Timeline>,
     pub findings: Vec<Finding>,
+    /// Hallazgos revisados que el último cálculo no devolvió: si vuelven a
+    /// salir, recuperan su estado y su nota.
+    pub reviewed: Vec<Finding>,
     pub communities: Option<CommunitySummary>,
     pub impact: Option<Impact>,
     pub curves: Vec<Curve>,
@@ -210,6 +214,7 @@ impl Default for SharedGraphState {
             scenario: None,
             timeline: None,
             findings: Vec::new(),
+            reviewed: Vec::new(),
             communities: None,
             impact: None,
             curves: Vec::new(),
@@ -281,6 +286,7 @@ impl SharedGraphState {
         self.flow = None;
         self.scenario = None;
         self.findings.clear();
+        self.reviewed.clear();
         self.communities = None;
         self.impact = None;
         self.curves.clear();
@@ -403,25 +409,6 @@ impl SharedGraphState {
         match &**self.graph.as_ref()?.nodes.data(metric::COMMUNITY)? {
             graphaxis_core::ColumnData::Int64(v) => Some(v.clone()),
             _ => None,
-        }
-    }
-
-    /// Sustituye los hallazgos de los tipos indicados conservando los fijados.
-    pub fn replace_findings(
-        &mut self,
-        kinds: &[graphaxis_core::view::FindingKind],
-        new: Vec<Finding>,
-    ) {
-        self.findings
-            .retain(|f| f.pinned || !kinds.contains(&f.kind));
-        for f in new {
-            let known = self
-                .findings
-                .iter()
-                .any(|x| x.kind == f.kind && x.nodes == f.nodes && x.edges == f.edges);
-            if !known {
-                self.findings.push(f);
-            }
         }
     }
 

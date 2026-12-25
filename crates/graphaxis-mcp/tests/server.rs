@@ -819,7 +819,7 @@ fn exports_svg_through_the_window() {
     let path = dir.path().join("lienzo.svg");
     let rx = h.rx.clone();
     let window = std::thread::spawn(move || loop {
-        if let VisualCommand::ExportSvg(p, reply) = rx.recv().unwrap() {
+        if let VisualCommand::Export(_, p, reply) = rx.recv().unwrap() {
             std::fs::write(p, "<svg/>").unwrap();
             reply.send(Ok(())).unwrap();
             return;

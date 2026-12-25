@@ -7,11 +7,17 @@ use crate::{
     theme::{self, Tokens},
 };
 use egui::{pos2, vec2, Align2, Color32, FontId, LayerId, Pos2, Rect, Stroke, StrokeKind};
-use graphaxis_algo::report::{self, ReportInput};
+use graphaxis_algo::report::{self, ReportInput, ReportView};
 use graphaxis_core::{io, view::Lang};
 use graphaxis_mcp::{state::now, SharedGraphState};
 use graphaxis_render::offscreen;
 use std::path::PathBuf;
+
+/// Exportación preparada, a falta de escribirla.
+pub type Writer = Box<dyn FnOnce() -> graphaxis_core::Result<()> + Send>;
+
+/// Imagen por dibujar.
+pub type Shot = Box<dyn FnOnce() -> Result<offscreen::Image, String> + Send>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
@@ -70,6 +76,12 @@ impl Format {
         }
     }
 
+    /// Formatos que se piden por su extensión.
+    pub fn from_extension(e: &str) -> Option<Self> {
+        let known = [Self::Png, Self::Svg, Self::Html, Self::Markdown];
+        known.into_iter().find(|f| f.extension() == e)
+    }
+
     /// Sufijo del nombre propuesto, para no pisar exportaciones hermanas.
     pub fn suffix(self, l: Lang) -> &'static str {
         match self {
@@ -83,83 +95,12 @@ impl Format {
 }
 
 impl App {
-    pub fn export(&mut self, s: &SharedGraphState, f: Format, path: PathBuf) {
-        let Some(g) = s.graph.clone() else { return };
+    pub fn export(&mut self, s: &mut SharedGraphState, f: Format, path: PathBuf) {
         let l = self.lang();
-        let positions = s.positions();
-        let colors = self.node_colors();
-        if f == Format::Png {
-            self.export_png(s, path);
+        let Some(write) = self.writer(s, f, path.clone()) else {
             return;
-        }
-        if f == Format::Svg {
-            let write = self.svg(s);
-            self.spawn("export", move || {
-                Some(match std::fs::write(&path, write()) {
-                    Ok(()) => Event::Exported(path),
-                    Err(e) => Event::Failed("export", graphaxis_core::Error::from(e).text(l)),
-                })
-            });
-            return;
-        }
-        if f == Format::Xlsx {
-            let Some(job) = s.workbook_job(l) else { return };
-            self.spawn("export", move || {
-                Some(match job.write(&path) {
-                    Ok(()) => Event::Exported(path),
-                    Err(e) => Event::Failed("export", e.text(l)),
-                })
-            });
-            return;
-        }
-        // El informe es siempre claro.
-        let a = Tokens::current(&self.ctx, false).accent_text;
-        let accent = [a.r(), a.g(), a.b()];
-        let (masks, seed) = (s.masks.clone(), s.seed);
-        let (communities, findings) = (s.communities.clone(), s.findings.clone());
-        let (impact, curves) = (s.impact.clone(), s.curves.clone());
-        let compare = s.compare.clone();
+        };
         self.spawn("export", move || {
-            let write = || -> graphaxis_core::Result<()> {
-                let file = || std::fs::File::create(&path).map(std::io::BufWriter::new);
-                match f {
-                    Format::NodesCsv => io::write_nodes_csv(file()?, &g, Some(&positions)),
-                    Format::EdgesCsv => io::write_edges_csv(file()?, &g),
-                    Format::ChangesCsv => match &compare {
-                        Some(c) => io::write_changes_csv(file()?, &g, &c.other, &c.result),
-                        None => Ok(()),
-                    },
-                    Format::GraphMl => {
-                        io::write_graphml(&path, &g, Some(&positions), colors.as_deref())
-                    }
-                    Format::Gexf => io::write_gexf(&path, &g, Some(&positions), colors.as_deref()),
-                    Format::Markdown | Format::Html => {
-                        let view = masks.view(&g.topo);
-                        let input = ReportInput {
-                            graph: &g,
-                            view: &view,
-                            lang: l,
-                            seed,
-                            generated_at: now(),
-                            modularity: communities.as_ref().map(|c| c.modularity),
-                            communities: communities.as_ref().map_or(&[], |c| &c.info),
-                            findings: &findings,
-                            impact: impact.as_ref(),
-                            curves: &curves,
-                            compare: compare.as_ref().map(|c| (&*c.name, &*c.other, &*c.result)),
-                            top: 15,
-                            accent,
-                        };
-                        let text = if f == Format::Html {
-                            report::html(&input)
-                        } else {
-                            report::markdown(&input)
-                        };
-                        Ok(std::fs::write(&path, text)?)
-                    }
-                    Format::Png | Format::Svg | Format::Xlsx => Ok(()),
-                }
-            };
             Some(match write() {
                 Ok(()) => Event::Exported(path),
                 Err(e) => Event::Failed("export", e.text(l)),
@@ -167,46 +108,113 @@ impl App {
         });
     }
 
-    /// Imagen del lienzo actual a mayor resolución, con etiquetas y leyenda.
-    fn export_png(&mut self, s: &SharedGraphState, path: PathBuf) {
+    /// Reúne lo que hace falta para exportar; escribir se deja a otro hilo.
+    pub fn writer(&mut self, s: &mut SharedGraphState, f: Format, path: PathBuf) -> Option<Writer> {
+        let g = s.graph.clone()?;
         let l = self.lang();
+        let positions = s.positions();
+        let colors = self.node_colors();
+        match f {
+            Format::Png => {
+                let shot = self.shot(s, self.png_scale() as f32);
+                return Some(Box::new(move || {
+                    shot().and_then(|img| img.save_png(&path)).map_err(|e| {
+                        graphaxis_core::Error::invalid(
+                            format!("No se pudo exportar la imagen: {e}"),
+                            format!("Could not export the image: {e}"),
+                        )
+                    })
+                }));
+            }
+            Format::Svg => {
+                let write = self.svg(s);
+                return Some(Box::new(move || Ok(std::fs::write(&path, write())?)));
+            }
+            Format::Xlsx => {
+                let job = s.workbook_job(l)?;
+                return Some(Box::new(move || job.write(&path)));
+            }
+            _ => {}
+        }
+        let views = match f {
+            Format::Html | Format::Markdown => self.report_views(s, f == Format::Html),
+            _ => Vec::new(),
+        };
+        // El informe es siempre claro.
+        let a = Tokens::current(&self.ctx, false).accent_text;
+        let accent = [a.r(), a.g(), a.b()];
+        let (masks, seed) = (s.masks.clone(), s.seed);
+        let (communities, findings) = (s.communities.clone(), s.findings.clone());
+        let (impact, curves) = (s.impact.clone(), s.curves.clone());
+        let compare = s.compare.clone();
+        Some(Box::new(move || {
+            let views: Vec<ReportView> = views
+                .into_iter()
+                .map(|(v, shot)| {
+                    // Sin imagen, la vista sigue descrita en su tabla.
+                    let png = shot.and_then(|f| f().ok()).and_then(|i| i.png().ok());
+                    ReportView { png, ..v }
+                })
+                .collect();
+            let file = || std::fs::File::create(&path).map(std::io::BufWriter::new);
+            match f {
+                Format::NodesCsv => io::write_nodes_csv(file()?, &g, Some(&positions)),
+                Format::EdgesCsv => io::write_edges_csv(file()?, &g),
+                Format::ChangesCsv => match &compare {
+                    Some(c) => io::write_changes_csv(file()?, &g, &c.other, &c.result),
+                    None => Ok(()),
+                },
+                Format::GraphMl => {
+                    io::write_graphml(&path, &g, Some(&positions), colors.as_deref())
+                }
+                Format::Gexf => io::write_gexf(&path, &g, Some(&positions), colors.as_deref()),
+                Format::Markdown | Format::Html => {
+                    let view = masks.view(&g.topo);
+                    let input = ReportInput {
+                        graph: &g,
+                        view: &view,
+                        lang: l,
+                        seed,
+                        generated_at: now(),
+                        modularity: communities.as_ref().map(|c| c.modularity),
+                        communities: communities.as_ref().map_or(&[], |c| &c.info),
+                        findings: &findings,
+                        impact: impact.as_ref(),
+                        curves: &curves,
+                        views: &views,
+                        compare: compare.as_ref().map(|c| (&*c.name, &*c.other, &*c.result)),
+                        top: 15,
+                        accent,
+                    };
+                    let text = if f == Format::Html {
+                        report::html(&input)
+                    } else {
+                        report::markdown(&input)
+                    };
+                    Ok(std::fs::write(&path, text)?)
+                }
+                Format::Png | Format::Svg | Format::Xlsx => Ok(()),
+            }
+        }))
+    }
+
+    /// Captura lo que se ve; el dibujo se deja para otro hilo.
+    pub fn shot(&self, s: &SharedGraphState, wanted: f32) -> Shot {
         let limit = self.gpu.device.limits().max_texture_dimension_2d as f32;
         let side = self.canvas[0].max(self.canvas[1]);
-        let wanted = self.png_scale() as f32;
         // Si la GPU no admite ese tamaño, se usa el mayor posible.
         let scale = wanted.min(limit / side);
         let params = self.frame_params(s, self.canvas, scale);
         let overlay = self.overlay(s, scale);
         let (gpu, scene, pos) = (self.gpu.clone(), self.scene.clone(), self.positions.clone());
         let map = self.base_map();
-        self.spawn("export", move || {
-            let render = || -> Result<(), String> {
-                let mut img = offscreen::render(
-                    &gpu.device,
-                    &gpu.queue,
-                    &scene,
-                    &pos,
-                    map.as_ref(),
-                    &params,
-                )?;
-                let top = overlay.rasterize(&gpu.device, &gpu.queue, img.width, img.height)?;
-                blend(&mut img.rgba, &top);
-                img.save_png(&path)
-            };
-            Some(match render() {
-                Ok(()) => Event::Exported(path),
-                Err(e) => Event::Failed(
-                    "export",
-                    format!(
-                        "{}: {e}",
-                        l.t(
-                            "No se pudo exportar la imagen",
-                            "Could not export the image"
-                        )
-                    ),
-                ),
-            })
-        });
+        Box::new(move || {
+            let mut img =
+                offscreen::render(&gpu.device, &gpu.queue, &scene, &pos, map.as_ref(), &params)?;
+            let top = overlay.rasterize(&gpu.device, &gpu.queue, img.width, img.height)?;
+            blend(&mut img.rgba, &top);
+            Ok(img)
+        })
     }
 
     pub fn png_scale(&self) -> u32 {

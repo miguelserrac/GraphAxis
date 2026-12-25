@@ -3,6 +3,7 @@
 use crate::{
     app::{App, Cmd},
     canvas::color,
+    help::{self, Topic},
     icons::Icon,
     names,
     panels::status::thousands,
@@ -424,12 +425,11 @@ impl App {
         section(ui, l.t("Motor", "Engine"));
         for k in LayoutKind::ALL {
             let on = s.layout == k;
-            if Btn::new(names::layout(k, l))
-                .active(on)
-                .full()
-                .show(ui)
-                .clicked()
-            {
+            let clicked = help::row(ui, Topic::of_layout(k), l, 22.0, |ui| {
+                let b = Btn::new(names::layout(k, l)).active(on).full();
+                b.show(ui).clicked()
+            });
+            if clicked {
                 self.exec(s, Cmd::Layout(k));
             }
         }
@@ -577,49 +577,6 @@ impl App {
         self.saved_views(ui, s);
     }
 
-    fn saved_views(&mut self, ui: &mut Ui, s: &mut SharedGraphState) {
-        let l = self.lang();
-        section(ui, l.t("Vistas guardadas", "Saved views"));
-        ui.horizontal(|ui| {
-            let w = ui.available_width() - 36.0;
-            ui.add(
-                TextEdit::singleline(&mut self.forms.bookmark)
-                    .hint_text(l.t("Nombre", "Name"))
-                    .desired_width(w - 8.0),
-            );
-            if Btn::icon(Icon::Bookmark)
-                .kind(Kind::Normal)
-                .hint(l.t("Guardar la vista actual", "Save current view"))
-                .show(ui)
-                .clicked()
-            {
-                self.exec(s, Cmd::Bookmark);
-            }
-        });
-        let mut remove = None;
-        for (i, b) in s.bookmarks.iter().enumerate() {
-            ui.horizontal(|ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if Btn::icon(Icon::Trash)
-                        .hint(l.t("Eliminar", "Delete"))
-                        .show(ui)
-                        .clicked()
-                    {
-                        remove = Some(i);
-                    }
-                    if Btn::new(&b.name).full().show(ui).clicked() {
-                        self.camera.fly_to(b.center, b.zoom);
-                        self.auto_fit = false;
-                    }
-                });
-            });
-        }
-        if let Some(i) = remove {
-            s.bookmarks.remove(i);
-            s.dirty = true;
-        }
-    }
-
     /// Fila de algoritmo: ejecutar, tiempo o progreso con cancelación.
     fn job_row(&mut self, ui: &mut Ui, s: &mut SharedGraphState, job: Job, hint: &str) {
         let l = self.lang();
@@ -635,6 +592,8 @@ impl App {
         }
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                help::button(ui, Topic::of_job(&job), l, 22.0);
                 if Btn::icon(Icon::Play)
                     .kind(Kind::Normal)
                     .hint(l.t("Ejecutar", "Run"))
@@ -992,6 +951,19 @@ impl App {
 
     /// Botón principal que se sustituye por el progreso mientras calcula.
     pub fn big_button(&mut self, ui: &mut Ui, s: &mut SharedGraphState, job: Job, text: &str) {
+        self.big_button_if(ui, s, true, job, text, "");
+    }
+
+    /// Igual, con la acción desactivada y su motivo. La ayuda sigue disponible.
+    pub fn big_button_if(
+        &mut self,
+        ui: &mut Ui,
+        s: &mut SharedGraphState,
+        enabled: bool,
+        job: Job,
+        text: &str,
+        why: &str,
+    ) {
         let key = job.key();
         if self.progress_row(ui, key, text) {
             return;
@@ -1007,7 +979,16 @@ impl App {
         if let Some(d) = &done {
             b = b.with(Icon::Check).hint(d);
         }
-        if b.show(ui).clicked() {
+        let clicked = help::row(ui, Topic::of_job(&job), self.lang(), 24.0, |ui| {
+            let r = ui.add_enabled_ui(enabled, |ui| b.show(ui)).inner;
+            let r = if why.is_empty() {
+                r
+            } else {
+                r.on_disabled_hover_text(why)
+            };
+            r.clicked()
+        });
+        if clicked {
             self.run(s, job);
         }
     }
@@ -1086,7 +1067,8 @@ impl App {
             l.t("Articulaciones y puentes", "Cut vertices and bridges"),
         );
 
-        section(ui, l.t("Simulación de caídas", "What-if removals"));
+        let title = l.t("Simulación de caídas", "What-if removals");
+        help::section(ui, title, Topic::Removal, l);
         let dropped: Vec<u32> = s.masks.dropped_nodes.iter().collect();
         if dropped.is_empty() {
             ui.label(
@@ -1180,10 +1162,13 @@ impl App {
                 "Repeticiones promediadas del fallo aleatorio",
                 "Averaged repetitions of random failure",
             ));
-            ui.add_enabled_ui(!self.forms.curve.strategies.is_empty(), |ui| {
-                let j = Job::Percolation(self.forms.curve.clone());
-                self.big_button(ui, s, j, l.t("Calcular curva", "Compute curve"));
-            });
+            let on = !self.forms.curve.strategies.is_empty();
+            let j = Job::Percolation(self.forms.curve.clone());
+            let why = l.t(
+                "Elige al menos una forma de retirada",
+                "Choose at least one removal method",
+            );
+            self.big_button_if(ui, s, on, j, l.t("Calcular curva", "Compute curve"), why);
         });
     }
 }

@@ -39,6 +39,8 @@ pub enum Cmd {
     Simulate,
     RestoreDrops,
     Bookmark,
+    /// Recupera una vista guardada.
+    View(usize),
     ToggleInspector,
     ToggleDrawer,
     /// Selecciona un nodo y vuela hasta él.
@@ -191,6 +193,7 @@ pub struct Forms {
     pub bookmark: String,
     pub links: RelationForms,
     pub places: PlaceForms,
+    pub review: ReviewForm,
 }
 
 impl Forms {
@@ -219,6 +222,7 @@ impl Default for Forms {
             bookmark: String::new(),
             links: RelationForms::default(),
             places: PlaceForms::default(),
+            review: ReviewForm::default(),
         }
     }
 }

@@ -1096,19 +1096,23 @@ impl App {
             );
             return;
         }
-        let (mut open, mut pin) = (None, None);
+        let (mut open, mut pin, mut status) = (None, None, None);
         let h = ui.available_height();
         builder(ui, "findings", h)
             .column(Column::exact(34.0))
             .column(Column::initial(150.0).clip(true))
-            .column(Column::initial(300.0).clip(true))
+            .column(Column::initial(200.0).clip(true))
+            .column(Column::exact(122.0))
+            .column(Column::initial(200.0).clip(true))
             .column(Column::remainder().clip(true))
             .header(24.0, |mut h| {
                 for x in [
                     "",
                     l.t("Tipo", "Type"),
                     l.t("Elementos", "Items"),
+                    l.t("Estado", "Status"),
                     l.t("Detalle", "Details"),
+                    l.t("Nota", "Note"),
                 ] {
                     h.col(|ui| title(ui, x));
                 }
@@ -1141,15 +1145,24 @@ impl App {
                         );
                     });
                     row.col(|ui| text(ui, &finding_title(g, f, l), false, false, false));
+                    row.col(|ui| {
+                        if let Some(k) = self.status_combo(ui, f, i, 114.0) {
+                            status = Some((i, k));
+                        }
+                    });
                     row.col(|ui| text(ui, &details_text(f, l), true, false, false));
+                    row.col(|ui| text(ui, &f.note.replace('\n', " "), false, false, false));
                     if row.response().clicked() {
                         open = Some(i);
                     }
                 });
             });
-        if let Some(i) = pin {
+        if let Some((i, k)) = status {
+            s.review_finding(i, k);
+        } else if let Some(i) = pin {
             self.pin(s, i);
         } else if let Some(i) = open {
+            self.settings.inspector_open = true;
             self.show_finding(s, i);
         }
     }

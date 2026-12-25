@@ -417,6 +417,8 @@ pub fn execute(job: &Job, input: &JobInput, task: &Task) -> AlgoResult<JobOutput
                 nodes: cut_ends,
                 edges: f.min_cut.clone(),
                 pinned: false,
+                status: Default::default(),
+                note: String::new(),
             });
             o.findings = Some((vec![FindingKind::MinCut], finding.into_iter().collect()));
             let full = BitSet::from_indices(v.m(), f.saturated.iter().copied());

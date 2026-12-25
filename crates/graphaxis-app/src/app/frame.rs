@@ -36,15 +36,17 @@ impl App {
                     }
                 }
                 VisualCommand::Saved(p) => self.settings.remember(&p),
-                VisualCommand::ExportSvg(path, reply) => {
+                VisualCommand::Export(kind, path, reply) => {
                     self.refresh(s);
-                    let write = self.svg(s);
-                    self.spawn("export", move || {
-                        let done = std::fs::write(path, write()).map_err(|e| e.to_string());
-                        // Si el cliente ya no espera, no hay a quién contestar.
-                        let _ = reply.send(done);
-                        None
-                    });
+                    let f = Format::from_extension(&kind);
+                    // Sin formato conocido se suelta `reply` y el cliente se entera.
+                    if let Some(write) = f.and_then(|f| self.writer(s, f, path)) {
+                        self.spawn("export", move || {
+                            // Si el cliente ya no espera, no hay a quién contestar.
+                            let _ = reply.send(write().map_err(|e| e.text(Lang::En)));
+                            None
+                        });
+                    }
                 }
             }
         }

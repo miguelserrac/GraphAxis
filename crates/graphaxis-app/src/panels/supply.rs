@@ -4,6 +4,7 @@
 use super::left::column_items;
 use crate::{
     app::{App, Cmd},
+    help::{self, Topic},
     icons::Icon,
     names,
     panels::status::thousands,
@@ -189,27 +190,28 @@ impl App {
                 ui.add(DragValue::new(&mut self.forms.k).range(1..=20));
             });
         });
-        ui.add_enabled_ui(ends.is_some(), |ui| {
-            let (source, target) = ends.unwrap_or((0, 0));
-            let job = Job::Path {
-                source,
-                target,
-                by,
-                k: self.forms.k,
-            };
-            self.big_button(ui, s, job, l.t("Camino más corto", "Shortest path"));
-        })
-        .response
-        .on_disabled_hover_text(l.t(
+        let (source, target) = ends.unwrap_or((0, 0));
+        let job = Job::Path {
+            source,
+            target,
+            by,
+            k: self.forms.k,
+        };
+        let why = l.t(
             "El camino necesita un solo origen y un solo destino",
             "A path needs exactly one source and one target",
-        ));
-        ui.add_enabled_ui(s.can_flow(), |ui| {
-            let text = l.t("Flujo máximo y corte", "Max flow and cut");
-            self.big_button(ui, s, Job::MaxFlow, text);
-            let text = l.t("Flujo de coste mínimo", "Minimum-cost flow");
-            self.big_button(ui, s, Job::MinCost { by }, text);
-        });
+        );
+        let text = l.t("Camino más corto", "Shortest path");
+        self.big_button_if(ui, s, ends.is_some(), job, text, why);
+        let on = s.can_flow();
+        let why = l.t(
+            "Elige orígenes y destinos, o las columnas de oferta y demanda",
+            "Choose sources and targets, or the supply and demand columns",
+        );
+        let text = l.t("Flujo máximo y corte", "Max flow and cut");
+        self.big_button_if(ui, s, on, Job::MaxFlow, text, why);
+        let text = l.t("Flujo de coste mínimo", "Minimum-cost flow");
+        self.big_button_if(ui, s, on, Job::MinCost { by }, text, why);
         if let Some(f) = s.flow.clone() {
             self.flow_card(ui, s, &g, &f);
         }
@@ -547,7 +549,12 @@ impl App {
     pub fn zone_section(&mut self, ui: &mut Ui, s: &mut SharedGraphState) {
         let l = self.lang();
         let Some(g) = s.graph.clone() else { return };
-        section(ui, l.t("Escenario geográfico", "Geographic scenario"));
+        help::section(
+            ui,
+            l.t("Escenario geográfico", "Geographic scenario"),
+            Topic::Regional,
+            l,
+        );
         self.forms.zone.sync(s, &g);
         let selected = s.selection.first().and_then(|&u| self.location(s, &g, u));
         let mut f = std::mem::take(&mut self.forms.zone);
@@ -693,7 +700,12 @@ impl App {
         let l = self.lang();
         let t = Tokens::of(ui);
         let r = &x.result;
-        section(ui, l.t("Escenario geográfico", "Geographic scenario"));
+        help::section(
+            ui,
+            l.t("Escenario geográfico", "Geographic scenario"),
+            Topic::Regional,
+            l,
+        );
         let mut go = None;
         let mut all = false;
         card(ui, |ui| {

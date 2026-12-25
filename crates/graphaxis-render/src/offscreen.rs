@@ -130,7 +130,18 @@ pub fn capture(
 impl Image {
     pub fn save_png(&self, path: &Path) -> Result<(), String> {
         let f = std::fs::File::create(path).map_err(|e| e.to_string())?;
-        let mut enc = png::Encoder::new(std::io::BufWriter::new(f), self.width, self.height);
+        self.encode(std::io::BufWriter::new(f))
+    }
+
+    /// Contenido de un archivo PNG.
+    pub fn png(&self) -> Result<Vec<u8>, String> {
+        let mut v = Vec::new();
+        self.encode(&mut v)?;
+        Ok(v)
+    }
+
+    fn encode(&self, out: impl std::io::Write) -> Result<(), String> {
+        let mut enc = png::Encoder::new(out, self.width, self.height);
         enc.set_color(png::ColorType::Rgba);
         enc.set_depth(png::BitDepth::Eight);
         let mut w = enc.write_header().map_err(|e| e.to_string())?;

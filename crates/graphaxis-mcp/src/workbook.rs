@@ -108,6 +108,11 @@ impl WorkbookJob {
         s.texts(l.t("Nodos", "Nodes"), f().map(|x| self.labels(&x.nodes)));
         s.numbers(l.t("Aristas", "Edges"), f().map(|x| x.edges.len() as f64));
         s.texts(l.t("Detalles", "Details"), f().map(|x| details_text(x, l)));
+        s.texts(
+            l.t("Estado", "Status"),
+            f().map(|x| x.status.name(l).into()),
+        );
+        s.texts(l.t("Nota", "Note"), f().map(|x| x.note.clone()));
         s
     }
 

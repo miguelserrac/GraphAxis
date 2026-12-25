@@ -40,7 +40,7 @@ pub mod metric {
     pub const FOREST_MAX: &str = "max_spanning_forest";
 
     /// Nombres que escriben los algoritmos y no puede usar una columna propia.
-    const ALL: [&str; 31] = [
+    pub const ALL: [&str; 31] = [
         DEGREE,
         IN_DEGREE,
         OUT_DEGREE,
@@ -358,9 +358,74 @@ pub struct CameraBookmark {
     pub name: String,
     pub center: [f32; 2],
     pub zoom: f32,
+    /// Ausente en los marcadores antiguos, que solo guardan la cámara.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<Box<ViewState>>,
+    /// La vista se incluye en el informe.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_report: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Lo que se está viendo, además del encuadre.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ViewState {
+    pub filters: FilterState,
+    pub style: VisualStyle,
+    /// Identificadores de los nodos aislados.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub isolated: Option<Vec<String>>,
+    /// Se muestra el mapa en lugar del grafo.
+    pub map: bool,
+}
+
+/// Qué se ha decidido sobre un hallazgo.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewStatus {
+    #[default]
+    Pending,
+    Reviewed,
+    Confirmed,
+    Dismissed,
+}
+
+impl ReviewStatus {
+    pub const ALL: [Self; 4] = [
+        Self::Pending,
+        Self::Reviewed,
+        Self::Confirmed,
+        Self::Dismissed,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Reviewed => "reviewed",
+            Self::Confirmed => "confirmed",
+            Self::Dismissed => "dismissed",
+        }
+    }
+
+    pub fn from_key(k: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.key() == k)
+    }
+
+    pub fn name(self, l: Lang) -> &'static str {
+        match self {
+            Self::Pending => l.t("Pendiente", "Pending"),
+            Self::Reviewed => l.t("Revisado", "Reviewed"),
+            Self::Confirmed => l.t("Confirmado", "Confirmed"),
+            Self::Dismissed => l.t("Descartado", "Dismissed"),
+        }
+    }
+
+    pub fn is_pending(&self) -> bool {
+        *self == Self::Pending
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FindingKind {
     Cycle,
@@ -421,6 +486,18 @@ pub struct Finding {
     pub edges: Vec<u32>,
     #[serde(default)]
     pub pinned: bool,
+    #[serde(default, skip_serializing_if = "ReviewStatus::is_pending")]
+    pub status: ReviewStatus,
+    /// Nota escrita durante la revisión.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+}
+
+impl Finding {
+    /// Si alguien ha trabajado ya sobre él.
+    pub fn is_reviewed(&self) -> bool {
+        !self.status.is_pending() || !self.note.is_empty()
+    }
 }
 
 /// Enlace que no está en los datos y podría existir. No es un hecho: mientras
