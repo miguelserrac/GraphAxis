@@ -38,6 +38,8 @@ pub struct RelationForms {
     pub duplicates: DuplicateParams,
     /// Nodo consultado, medida usada y sus parecidos.
     pub similar: Option<(u32, Metric, Vec<Similar>)>,
+    /// La lista de parecidos es nueva y hay que llevarla a la vista.
+    pub reveal: bool,
     /// Filas marcadas en la tabla de sugerencias.
     pub picked: BTreeSet<usize>,
     /// Sugerencia resaltada en el lienzo.
@@ -53,6 +55,7 @@ impl Default for RelationForms {
             hidden: 10.0,
             duplicates: DuplicateParams::default(),
             similar: None,
+            reveal: false,
             picked: BTreeSet::new(),
             shown: None,
         }
@@ -432,6 +435,7 @@ impl App {
                     ));
                 }
                 self.forms.links.similar = Some((u, m, list));
+                self.forms.links.reveal = true;
                 self.settings.inspector_open = true;
             }
             Err(e) => self.error(e.text(l)),
@@ -445,6 +449,9 @@ impl App {
         let Some((_, m, list)) = self.forms.links.similar.clone().filter(|x| x.0 == u) else {
             return;
         };
+        if std::mem::take(&mut self.forms.links.reveal) {
+            ui.scroll_to_cursor(Some(Align::TOP));
+        }
         section(
             ui,
             &format!(

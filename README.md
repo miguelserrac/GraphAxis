@@ -19,9 +19,11 @@
 ![Ventana principal de GraphAxis](docs/graphaxis-dark.png)
 
 GraphAxis crea grafos desde cero o los importa desde archivos y bases de datos,
-permite modificar cualquier dato, calcula métricas de red, busca patrones
-sospechosos y simula qué ocurre cuando falla una parte de la red. Es una aplicación nativa: funciona sin conexión, no incluye navegador
-embebido ni telemetría y los datos no salen del equipo.
+permite modificar cualquier dato, calcula métricas de red, sugiere relaciones que
+no están en los datos, busca patrones sospechosos, dibuja la red sobre un mapa y
+simula qué ocurre cuando falla una parte. Es una aplicación nativa: funciona sin
+conexión, no incluye navegador embebido ni telemetría y los datos no salen del
+equipo.
 
 *GraphAxis is a native desktop application for building, editing, analysing
 and visualizing graphs. The whole interface and its reports are available in English:
@@ -53,7 +55,13 @@ confirmación la primera vez que se ejecutan.
    queda disponible para color, tamaño, filtros y tablas.
 4. En **Auditoría**, busca ciclos o nodos de paso. Haz clic en un hallazgo para
    verlo en el lienzo.
-5. Selecciona un nodo y pulsa **Simular caída de este nodo** para medir el impacto.
+5. Selecciona un nodo y pulsa **Simular caída** para medir el impacto.
+6. En **Relaciones**, busca enlaces probables y posibles duplicados.
+7. Si los nodos tienen coordenadas, ciudad o país, cambia de **Grafo** a **Mapa**
+   (`M`).
+
+Los botones **?** explican qué calcula cada opción, cuándo usarla y cómo leer el
+resultado.
 
 **Desde cero**
 
@@ -63,9 +71,9 @@ confirmación la primera vez que se ejecutan.
 4. Edita el resto de los datos en el inspector o en la tabla. Todo se deshace con
    `Ctrl+Z`.
 
-Los cuatro ejemplos del menú **Demos** permiten probarlo todo sin datos propios:
-fraude financiero, cadena de suministro, dependencias de software y una red
-sintética de 10 000 nodos.
+Los cinco ejemplos del menú **Demos** permiten probarlo todo con datos ficticios:
+fraude financiero, cadena de suministro, cadena de suministro geográfica,
+dependencias de software y una red sintética de 10 000 nodos.
 
 ## Funciones
 
@@ -95,16 +103,60 @@ sintética de 10 000 nodos.
 
 ### Datos
 
-- Importa CSV, TSV, Parquet, JSON, NDJSON, SQLite, GraphML y GEXF.
+- Importa CSV, TSV, Excel (`.xlsx` y `.xls`), Parquet, JSON, NDJSON, SQLite,
+  GraphML y GEXF. En un libro de Excel se eligen las hojas de nodos y aristas.
 - Detecta separador, coma decimal, fechas y tipos de columna.
 - Grafos dirigidos o no dirigidos. Las aristas paralelas se conservan, suman,
   promedian o reducen a su máximo.
+- Exporta un libro de Excel con nodos, aristas, métricas, hallazgos y sugerencias
+  en hojas separadas. Un texto que empieza por `=` se escribe como texto.
 - Exporta nodos y aristas con sus métricas a CSV, el grafo a GraphML y GEXF, el
-  lienzo a PNG (1×, 2× o 4×) o SVG y un informe de auditoría en Markdown o HTML.
+  lienzo o el mapa a PNG (1×, 2× o 4×) o SVG y un informe de auditoría en Markdown
+  o HTML.
 - Compara el grafo con otro proyecto o archivo: lo añadido, eliminado y modificado
   se resalta en el lienzo y se exporta a CSV.
-- Los proyectos `.graphaxis` guardan posiciones, estilo, filtros, hallazgos y
-  simulación, además de la semilla y la huella SHA-256 de los datos.
+- Los proyectos `.graphaxis` guardan posiciones, estilo, filtros, hallazgos, notas,
+  vistas, sugerencias y simulación, además de la semilla y la huella SHA-256 de los
+  datos. Se abren los creados con versiones anteriores.
+
+### Relaciones
+
+- **Enlaces probables**: pares sin conectar ordenados por vecinos comunes, Jaccard,
+  Adamic-Adar, asignación de recursos, coseno o conexión preferencial, con los
+  vecinos que explican cada uno. Se dibujan con línea discontinua y no cuentan en
+  ningún cálculo hasta que los aceptas.
+- **Qué medida acierta más**: oculta parte de las aristas, intenta recuperarlas y
+  compara las medidas con el azar. Avisa si ninguna lo supera.
+- **Nodos parecidos** a uno dado, desde el inspector o el menú contextual.
+- **Posibles duplicados**: compara nombres sin mayúsculas, tildes, puntuación ni
+  forma societaria, y los vecinos que comparten. Muestra ambos nodos lado a lado y
+  permite fusionarlos eligiendo el valor de cada campo. Nunca fusiona por su cuenta.
+
+Un enlace sugerido no es un hecho comprobado. Las aristas aceptadas quedan marcadas
+en la columna de origen, en el lienzo y en el informe.
+
+### Mapa
+
+![Caída simulada de un país sobre el mapa](docs/graphaxis-map.png)
+
+- Mapa incluido en la aplicación, sin teselas ni peticiones de red, con más detalle
+  al acercarse.
+- Usa las columnas de latitud y longitud o las deduce de la ciudad y el país con una
+  tabla local. Cada punto indica su precisión: exacta, ciudad o país.
+- Lo ambiguo o no encontrado se lista para que lo corrijas. Los nodos sin
+  coordenadas quedan en una bandeja y se arrastran a su sitio.
+- Las aristas siguen el camino más corto sobre la Tierra, también al cruzar el
+  antimeridiano. Su longitud en kilómetros puede guardarse en una columna.
+- Los nodos que coinciden se agrupan con un contador y se separan al acercarse.
+
+### Cadena de suministro
+
+- Elige qué columnas hacen de coste, tiempo, distancia, capacidad, oferta y demanda.
+- Flujo máximo y de coste mínimo con varios orígenes y destinos, por selección,
+  categoría o país, con las aristas saturadas y la demanda sin atender.
+- **Escenario geográfico**: simula la caída de un país o de un radio en kilómetros y
+  mide la demanda que deja de atenderse, las componentes aisladas y la variación de
+  coste.
 
 ### Layouts
 
@@ -126,8 +178,9 @@ aparece una línea temporal con ventana deslizante o acumulada.
 | Centralidad | PageRank, HITS, intermediación (Brandes), cercanía armónica, autovector, Katz, grado y fuerza, K-Core |
 | Estructura | Componentes débiles y fuertes, agrupamiento y triángulos, puntos de articulación y puentes, orden topológico, ruta crítica, árbol de expansión mínimo y máximo |
 | Comunidades | Louvain y Leiden con resolución configurable y modularidad Q |
-| Caminos | Camino más corto con o sin pesos y k alternativas |
-| Flujo | Flujo máximo y corte mínimo |
+| Caminos | Camino más corto por saltos, peso, coste, tiempo o distancia y k alternativas |
+| Flujo | Flujo máximo, corte mínimo y flujo de coste mínimo |
+| Relaciones | Vecinos comunes, Jaccard, Adamic-Adar, asignación de recursos, coseno y conexión preferencial |
 
 Se ejecutan en segundo plano, muestran el progreso y pueden cancelarse. En grafos
 de más de 5000 nodos, la intermediación y la cercanía se estiman con una muestra
@@ -146,8 +199,13 @@ impiden.
   flujo antes y después.
 - **Curva de percolación**: compara ataques dirigidos con fallos aleatorios y
   resume la robustez en el índice R.
+- **Estados y notas**: cada hallazgo se marca como pendiente, revisado, confirmado o
+  descartado, con una nota. Se conservan al repetir el análisis. También hay notas en
+  nodos y aristas.
+- **Vistas guardadas** con cámara, filtros, estilo, aislamiento y modo. El informe
+  incluye las que elijas.
 
-![Tema claro con curvas de percolación y hallazgos](docs/graphaxis-light.png)
+![Tema claro con curvas de percolación y hallazgos revisados](docs/graphaxis-light.png)
 
 Un hallazgo señala un patrón que conviene revisar. No demuestra por sí solo una
 irregularidad.
@@ -193,6 +251,7 @@ de acento se elige en **Ajustes → Apariencia**, con seis muestras o un color l
 | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` / `Ctrl+D` | Copiar / cortar / pegar / duplicar |
 | `Espacio` | Pausar o reanudar la física |
 | `F` | Encuadrar todo |
+| `M` | Cambiar entre grafo y mapa |
 | `Esc` | Cancelar o quitar selección y resaltado |
 | Doble clic | Crear un nodo en el vacío, centrar un nodo o editar una celda |
 | Rueda | Zoom en el cursor |
@@ -256,26 +315,34 @@ salvo con `discard_changes`, que antes guarda una copia de recuperación.
 | `run_centrality` | Calcula una centralidad |
 | `detect_communities` | Detecta comunidades |
 | `run_structure_analysis` | Orden topológico, ruta crítica o árbol de expansión |
-| `find_shortest_path` | Caminos más cortos |
-| `compute_max_flow` | Flujo máximo y corte mínimo |
+| `find_shortest_path` | Caminos más cortos por saltos, peso, coste, tiempo o distancia |
+| `compute_max_flow` | Flujo máximo y corte mínimo, con uno o varios extremos |
+| `compute_min_cost_flow` | Flujo de coste mínimo, saturación y demanda sin atender |
 | `find_critical_points` | Puntos de articulación y puentes |
 | `detect_cycles` | Ciclos sospechosos |
 | `detect_anomalies` | Nodos de paso, intermediarios y atípicos |
 | `simulate_node_removal` | Impacto de eliminar nodos o aristas |
+| `simulate_regional_failure` | Impacto de la caída de un país o un radio |
 | `run_resilience_curve` | Curvas de percolación |
+| `find_similar_nodes` | Nodos que comparten más vecinos con uno dado |
+| `predict_links` | Enlaces probables, como sugerencias provisionales |
+| `evaluate_link_prediction` | Compara las medidas de similitud con el azar |
+| `find_duplicates` | Parejas que pueden ser la misma entidad |
 | `compare_graphs` | Compara con otro proyecto o archivo |
 | `focus_subgraph` | Resalta y encuadra un subgrafo |
 | `isolate_subgraph` | Muestra solo una parte del grafo |
-| `style_and_filter` | Colores, tamaños, layout y filtros |
+| `style_and_filter` | Grafo o mapa, vistas guardadas, colores, tamaños, layout y filtros |
 | `reset_view` | Restablece la vista |
 | `create_project` ✎ | Proyecto nuevo, vacío o desde una plantilla |
-| `add_nodes` ✎, `add_edges` ✎ | Añaden nodos y aristas por lotes |
+| `add_nodes` ✎, `add_edges` ✎ | Añaden nodos y aristas por lotes, o aceptan sugerencias |
 | `update_elements` ✎ | Modifica, renombra, invierte o fusiona |
 | `delete_elements` ✎ | Borra nodos y aristas de los datos |
 | `manage_columns` ✎ | Añade, renombra, borra y convierte columnas |
+| `resolve_locations` ✎ | Sitúa los nodos por ciudad y país o con coordenadas dadas |
+| `annotate` ✎ | Estados, notas y propuestas descartadas |
 | `generate_graph` ✎ | Genera un grafo con semilla |
 | `undo` ✎ | Deshace los últimos pasos |
-| `save_project` ✎ | Guarda el proyecto, el lienzo en SVG o la comparación en CSV |
+| `save_project` ✎ | Guarda el proyecto o exporta SVG, PNG, HTML, Markdown, Excel o la comparación en CSV |
 
 ## Compilar desde el código
 
@@ -295,8 +362,9 @@ Los ejecutables quedan en `target\release`. Para generar el instalador, copia
 | Crate | Contenido |
 | --- | --- |
 | `graphaxis-core` | Topología CSR, tablas, edición reversible, generadores, importación, exportación y proyectos |
+| `graphaxis-geo` | Mapa base, proyección, distancias y resolución de lugares |
 | `graphaxis-layout` | Motores de layout |
-| `graphaxis-algo` | Métricas, comunidades, flujo, auditoría, resiliencia e informes |
+| `graphaxis-algo` | Métricas, comunidades, similitud, duplicados, flujo, auditoría, resiliencia e informes |
 | `graphaxis-render` | Dibujo con `wgpu`, cámara, selección e imágenes |
 | `graphaxis-mcp` | Estado compartido, servidor MCP y puente stdio |
 | `graphaxis-app` | Interfaz de escritorio |
@@ -308,6 +376,18 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
+
+El mapa base y la tabla de lugares están en `crates/graphaxis-geo/data`. Se generan
+con `python3 scripts/build_geodata.py`, que descarga la versión 5.1.2 de Natural Earth.
+Solo hace falta para actualizarlos.
+
+## Datos cartográficos
+
+Costas, fronteras y ciudades: [Natural Earth](https://www.naturalearthdata.com), de
+dominio público, tomadas de
+[nvkelso/natural-earth-vector](https://github.com/nvkelso/natural-earth-vector) a
+escalas 1:110m y 1:50m. Las fronteras siguen el criterio de esa fuente y no expresan
+una posición propia.
 
 ## Privacidad y seguridad
 

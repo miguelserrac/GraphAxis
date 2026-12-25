@@ -771,14 +771,14 @@ impl App {
             }
         }
         p.text(
-            rect.right_bottom() - vec2(8.0, 5.0),
+            rect.right_bottom() - vec2(8.0, 0.0),
             Align2::RIGHT_BOTTOM,
             format!(
                 "{}: {}",
                 self.t("Mapa base", "Base map"),
                 graphaxis_geo::ATTRIBUTION
             ),
-            FontId::proportional(10.0),
+            FontId::proportional(9.0),
             t.muted,
         );
     }
@@ -821,7 +821,12 @@ impl App {
         } else {
             34.0
         };
-        let top = if rect.width() < 620.0 { 100.0 } else { 12.0 };
+        // Baja lo necesario para no tapar el selector ni la barra de edición.
+        let top = match rect.width() {
+            w if w < 620.0 => 100.0,
+            w if w < 730.0 => 56.0,
+            _ => 12.0,
+        };
         let area = Rect::from_min_size(
             pos2(rect.right() - 212.0, rect.top() + top),
             vec2(200.0, h.min(rect.height() - top - 60.0).max(34.0)),

@@ -5,9 +5,31 @@ el proyecto usa [versionado semántico](https://semver.org/lang/es/).
 
 ## [0.3.0] - 2026-12-25
 
+### Añadido
+
+- Enlaces probables con seis medidas de similitud, los vecinos comunes que explican cada uno y aceptación o descarte uno a uno o en bloque. Las aristas aceptadas quedan marcadas como sugeridas.
+- Evaluación de las medidas con aristas ocultas: AUC, precisión, medida recomendada y aviso si ninguna supera al azar.
+- Nodos parecidos a uno dado y detección de posibles duplicados, con comparación lado a lado y elección del valor de cada campo al fusionar.
+- Vista de mapa sin conexión con Natural Earth a dos escalas, arcos de círculo máximo, agrupación de nodos coincidentes y exportación a PNG y SVG.
+- Detección de coordenadas, resolución de ciudades y países con una tabla local, bandeja de nodos sin ubicación y columna de distancia en kilómetros.
+- Demo de cadena de suministro geográfica.
+- Columnas de coste, tiempo, distancia, capacidad, oferta y demanda para caminos y flujos.
+- Flujo de coste mínimo y flujos con varios orígenes y destinos, por selección, categoría o país.
+- Escenario geográfico: caída de un país o de un radio en kilómetros, con demanda sin atender y variación de coste.
+- Importación de `.xlsx` y `.xls` con elección de hojas, y exportación a un libro de Excel.
+- Estado y nota en cada hallazgo, y notas en nodos y aristas.
+- Vistas guardadas con filtros, estilo, aislamiento y modo. El informe incluye las elegidas.
+- Botones **?** con una explicación de cada algoritmo, métrica y opción de análisis.
+- Ocho herramientas MCP: `find_similar_nodes`, `predict_links`, `evaluate_link_prediction`, `find_duplicates`, `resolve_locations`, `compute_min_cost_flow`, `simulate_regional_failure` y `annotate`. Las que cambian datos piden el permiso de escritura.
+- `save_project` exporta también a PNG, HTML, Markdown y Excel.
+
 ### Cambiado
 
 - El código de la ventana principal y de las herramientas MCP se reparte en módulos.
+- Los proyectos usan el esquema 3. Los de la 0.1.0 y la 0.2.0 se abren sin pérdidas, pero un proyecto guardado con la 0.3.0 no se abre en versiones anteriores.
+- `compute_max_flow` admite varios orígenes y destinos y usa la columna de capacidad si existe; antes usaba siempre el peso.
+- `style_and_filter` cambia entre grafo y mapa y aplica vistas guardadas.
+- Los marcadores de cámara pasan a ser vistas guardadas. Los antiguos siguen funcionando.
 
 ## [0.2.0] - 2026-12-23
 
@@ -67,5 +89,6 @@ el proyecto usa [versionado semántico](https://semver.org/lang/es/).
 - Interfaz en español e inglés con temas oscuro y claro.
 - Instalador para Windows y versión portable.
 
+[0.3.0]: https://github.com/miguelserrac/GraphAxis/releases/tag/v0.3.0
 [0.2.0]: https://github.com/miguelserrac/GraphAxis/releases/tag/v0.2.0
 [0.1.0]: https://github.com/miguelserrac/GraphAxis/releases/tag/v0.1.0
