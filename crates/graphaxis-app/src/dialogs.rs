@@ -1,7 +1,7 @@
 //! Diálogos modales: importación, exportación, MCP, ajustes y confirmaciones.
 
 use crate::{
-    app::{App, Dest, Pending, Pick},
+    app::{App, Dest, Event, Pending, Pick},
     build::{ColumnDraft, CombineDraft, EdgeDraft, NewDraft, QuickDraft},
     export::Format,
     icons::Icon,
@@ -16,7 +16,7 @@ use egui::{
 use egui_extras::{Column, TableBuilder};
 use graphaxis_core::{
     generate::Spec,
-    io::{guess_mapping, Mapping, RawTable},
+    io::{self, guess_mapping, Mapping, RawTable},
     project::Source,
     view::Lang,
     ParallelPolicy,
@@ -74,6 +74,11 @@ pub struct ImportDraft {
     /// Tablas disponibles si el origen es una base de datos.
     tables: Vec<String>,
     query: String,
+    /// Hojas del libro de aristas y, si es otro archivo, del de nodos.
+    pub sheets: Vec<String>,
+    pub edge_sheet: Option<String>,
+    pub node_sheets: Vec<String>,
+    pub node_sheet: Option<String>,
     pub busy: bool,
     pub error: Option<String>,
     pub dest: Dest,
@@ -89,6 +94,10 @@ impl ImportDraft {
             nodes: nodes.map(Arc::new),
             tables: Vec::new(),
             query: String::new(),
+            sheets: Vec::new(),
+            edge_sheet: None,
+            node_sheets: Vec::new(),
+            node_sheet: None,
             busy: false,
             error: None,
             dest: Dest::Project,
@@ -97,16 +106,45 @@ impl ImportDraft {
 
     pub fn database(path: PathBuf, tables: Vec<String>) -> Self {
         Self {
-            path,
-            nodes_path: None,
             edges: None,
-            nodes: None,
-            mapping: Mapping::default(),
             query: tables.first().cloned().unwrap_or_default(),
             tables,
-            busy: false,
-            error: None,
-            dest: Dest::Project,
+            ..Self::new(path, RawTable::default(), None)
+        }
+    }
+
+    /// Libro de Excel, con las hojas que parecen de aristas y de nodos.
+    pub fn workbook(path: PathBuf, sheets: Vec<String>) -> graphaxis_core::Result<Self> {
+        let (edge, node) = io::guess_sheets(&path, &sheets);
+        let edges = io::read_sheet(&path, edge.as_deref().unwrap_or_default())?;
+        let nodes = match &node {
+            Some(n) => io::read_sheet(&path, n).ok(),
+            None => None,
+        };
+        Ok(Self {
+            edge_sheet: edge,
+            node_sheet: node.filter(|_| nodes.is_some()),
+            sheets,
+            ..Self::new(path, edges, nodes)
+        })
+    }
+
+    /// Hoja leída en segundo plano.
+    pub fn set_sheet(&mut self, nodes: bool, name: String, t: RawTable) {
+        self.busy = false;
+        self.error = None;
+        if nodes {
+            self.node_sheet = Some(name);
+            self.set_node_table(t);
+        } else {
+            let old = std::mem::take(&mut self.mapping);
+            self.mapping = Mapping {
+                directed: old.directed,
+                parallel: old.parallel,
+                ..guess_mapping(&t, self.nodes.as_deref())
+            };
+            self.edge_sheet = Some(name);
+            self.edges = Some(Arc::new(t));
         }
     }
 
@@ -114,20 +152,32 @@ impl ImportDraft {
         Self { dest, ..self }
     }
 
-    pub fn set_nodes(&mut self, path: PathBuf, t: RawTable) {
+    pub fn set_nodes(
+        &mut self,
+        path: PathBuf,
+        t: RawTable,
+        sheets: Vec<String>,
+        sheet: Option<String>,
+    ) {
+        self.node_sheet = sheet;
+        self.node_sheets = sheets;
+        self.nodes_path = Some(path);
+        self.set_node_table(t);
+    }
+
+    fn set_node_table(&mut self, t: RawTable) {
         if let Some(e) = &self.edges {
             let m = guess_mapping(e, Some(&t));
             self.mapping.node_id = m.node_id;
             self.mapping.label = m.label;
             self.mapping.category = m.category;
         }
-        self.nodes_path = Some(path);
         self.nodes = Some(Arc::new(t));
         self.error = None;
     }
 
     fn load_query(&mut self, l: Lang) {
-        match graphaxis_core::io::sqlite_query(&self.path, self.query.trim()) {
+        match io::sqlite_query(&self.path, self.query.trim()) {
             Ok(t) => {
                 self.mapping = guess_mapping(&t, self.nodes.as_deref());
                 self.edges = Some(Arc::new(t));
@@ -148,7 +198,12 @@ impl ImportDraft {
         Source::File {
             edges: self.path.clone(),
             nodes: self.nodes_path.clone(),
-            query: (!self.tables.is_empty()).then(|| self.query.trim().to_owned()),
+            query: if self.tables.is_empty() {
+                self.edge_sheet.clone()
+            } else {
+                Some(self.query.trim().to_owned())
+            },
+            node_sheet: self.node_sheet.clone(),
         }
     }
 }
@@ -271,6 +326,37 @@ impl App {
                 }
             });
         }
+        let (mut sheet, mut drop) = (None, false);
+        if d.sheets.len() > 1 {
+            section(ui, l.t("Hojas del libro", "Workbook sheets"));
+            ui.add_enabled_ui(!d.busy, |ui| {
+                ui.columns(2, |c| {
+                    let list = |none: Option<&str>| -> Vec<(Option<String>, String)> {
+                        let none = none.map(|n| (None, n.to_owned()));
+                        let all = d.sheets.iter().map(|n| (Some(n.clone()), n.clone()));
+                        none.into_iter().chain(all).collect()
+                    };
+                    field(&mut c[0], l.t("Aristas", "Edges"), |ui| {
+                        let (mut v, w) = (d.edge_sheet.clone(), ui.available_width());
+                        if combo(ui, "sheet-e", &mut v, &list(None), w) {
+                            sheet = v.map(|n| (false, d.path.clone(), n));
+                        }
+                    });
+                    if d.nodes_path.is_none() {
+                        field(&mut c[1], l.t("Nodos", "Nodes"), |ui| {
+                            let (mut v, w) = (d.node_sheet.clone(), ui.available_width());
+                            let items = list(Some(l.t("Ninguna", "None")));
+                            if combo(ui, "sheet-n", &mut v, &items, w) {
+                                match v {
+                                    Some(n) => sheet = Some((true, d.path.clone(), n)),
+                                    None => drop = true,
+                                }
+                            }
+                        });
+                    }
+                });
+            });
+        }
         if let Some(e) = d.edges.clone() {
             section(
                 ui,
@@ -313,6 +399,19 @@ impl App {
                 section(ui, l.t("Nodos (opcional)", "Nodes (optional)"));
                 if let Some(n) = d.nodes.clone() {
                     let items = cols(&n);
+                    if let Some(p) = d.nodes_path.clone().filter(|_| d.node_sheets.len() > 1) {
+                        let list: Vec<_> = d
+                            .node_sheets
+                            .iter()
+                            .map(|n| (Some(n.clone()), n.clone()))
+                            .collect();
+                        let mut v = d.node_sheet.clone();
+                        field(ui, l.t("Hoja", "Sheet"), |ui| {
+                            if combo(ui, "sheet-o", &mut v, &list, w(ui)) {
+                                sheet = v.clone().map(|n| (true, p, n));
+                            }
+                        });
+                    }
                     field(ui, "ID", |ui| {
                         combo(ui, "m-id", &mut m.node_id, &items, w(ui))
                     });
@@ -327,9 +426,7 @@ impl App {
                         .show(ui)
                         .clicked()
                     {
-                        d.nodes = None;
-                        d.nodes_path = None;
-                        (m.node_id, m.label, m.category) = (None, None, None);
+                        drop = true;
                     }
                 } else {
                     ui.label(
@@ -359,6 +456,22 @@ impl App {
                         (ParallelPolicy::Max, l.t("Máximo", "Max")),
                     ],
                 )
+            });
+        }
+        if drop {
+            (d.nodes, d.nodes_path, d.node_sheet) = (None, None, None);
+            d.node_sheets.clear();
+            let m = &mut d.mapping;
+            (m.node_id, m.label, m.category) = (None, None, None);
+        }
+        if let Some((nodes, path, name)) = sheet {
+            d.busy = true;
+            d.error = None;
+            self.spawn("open", move || {
+                Some(match io::read_sheet(&path, &name) {
+                    Ok(t) => Event::Sheet(nodes, name, t),
+                    Err(e) => Event::Failed("open", e.text(l)),
+                })
             });
         }
         if let Some(e) = &d.error {

@@ -185,11 +185,11 @@ pub fn catalog() -> Vec<ToolDef> {
         ),
         def(
             "save_project",
-            "Save the project to a .graphaxis file, or export the canvas as SVG or the active comparison as CSV.",
+            "Save the project to a .graphaxis file, or export the canvas as SVG, the data and results as an Excel workbook, or the active comparison as CSV.",
             true,
             object(&[], json!({
                 "path": text("Absolute path. Omit it to save the project where it already is."),
-                "format": super::choice("File format.", &["graphaxis", "svg", "comparison_csv"], "graphaxis"),
+                "format": super::choice("File format.", &["graphaxis", "svg", "xlsx", "comparison_csv"], "graphaxis"),
                 "overwrite": flag("Replace an existing file other than the open project.", false)
             })),
         ),
@@ -947,6 +947,13 @@ fn save(hub: &Hub, a: &Args<'_>, note: &mut String) -> ToolResult {
     match format {
         "svg" => export_svg(hub, &path)?,
         "comparison_csv" => export_changes(hub, &path)?,
+        "xlsx" => {
+            let job = {
+                let s = hub.state.read();
+                s.workbook_job(s.lang).ok_or(super::NO_GRAPH)?
+            };
+            job.write(&path).map_err(english)?;
+        }
         _ => save_as(hub, &path)?,
     }
     *note = format!("{} {}", t(hub, "Guardado en", "Saved to"), path.display());

@@ -18,7 +18,7 @@ use graphaxis_core::{
     datetime,
     demos::Demo,
     io::{self, Imported, Mapping},
-    project::Source,
+    project::{read_file, Source},
     view::{metric, AttrFilter, FilterState, Finding, FindingKind, LayoutKind, Palette},
     ColumnData, ColumnType, Graph, ParallelPolicy,
 };

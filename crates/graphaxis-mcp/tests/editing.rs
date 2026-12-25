@@ -366,6 +366,7 @@ fn edited_projects_always_store_their_data() {
         edges: csv.clone(),
         nodes: None,
         query: None,
+        node_sheet: None,
     };
     let mapping = Mapping {
         source: "source".into(),

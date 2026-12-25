@@ -17,6 +17,7 @@ use std::path::PathBuf;
 pub enum Format {
     Png,
     Svg,
+    Xlsx,
     NodesCsv,
     EdgesCsv,
     /// Diferencias de la comparación activa.
@@ -28,11 +29,12 @@ pub enum Format {
 }
 
 impl Format {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Png,
         Self::Svg,
         Self::Html,
         Self::Markdown,
+        Self::Xlsx,
         Self::NodesCsv,
         Self::EdgesCsv,
         Self::ChangesCsv,
@@ -44,6 +46,7 @@ impl Format {
         match self {
             Self::Png => l.t("Imagen PNG", "PNG image"),
             Self::Svg => l.t("Imagen vectorial SVG", "SVG vector image"),
+            Self::Xlsx => l.t("Libro de Excel (XLSX)", "Excel workbook (XLSX)"),
             Self::NodesCsv => l.t("Nodos con métricas (CSV)", "Nodes with metrics (CSV)"),
             Self::EdgesCsv => l.t("Aristas con métricas (CSV)", "Edges with metrics (CSV)"),
             Self::ChangesCsv => l.t("Comparación (CSV)", "Comparison (CSV)"),
@@ -58,6 +61,7 @@ impl Format {
         match self {
             Self::Png => "png",
             Self::Svg => "svg",
+            Self::Xlsx => "xlsx",
             Self::NodesCsv | Self::EdgesCsv | Self::ChangesCsv => "csv",
             Self::GraphMl => "graphml",
             Self::Gexf => "gexf",
@@ -94,6 +98,16 @@ impl App {
                 Some(match std::fs::write(&path, write()) {
                     Ok(()) => Event::Exported(path),
                     Err(e) => Event::Failed("export", graphaxis_core::Error::from(e).text(l)),
+                })
+            });
+            return;
+        }
+        if f == Format::Xlsx {
+            let Some(job) = s.workbook_job(l) else { return };
+            self.spawn("export", move || {
+                Some(match job.write(&path) {
+                    Ok(()) => Event::Exported(path),
+                    Err(e) => Event::Failed("export", e.text(l)),
                 })
             });
             return;
@@ -143,7 +157,7 @@ impl App {
                         };
                         Ok(std::fs::write(&path, text)?)
                     }
-                    Format::Png | Format::Svg => Ok(()),
+                    Format::Png | Format::Svg | Format::Xlsx => Ok(()),
                 }
             };
             Some(match write() {

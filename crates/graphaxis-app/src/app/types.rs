@@ -130,7 +130,9 @@ pub enum Event {
     Picked(Pick, PathBuf),
     /// Tablas leídas, a falta de asignar columnas.
     Tables(Box<ImportDraft>),
-    NodeTable(PathBuf, RawTable),
+    NodeTable(PathBuf, RawTable, Vec<String>, Option<String>),
+    /// Hoja de un libro: si es de nodos, su nombre y su contenido.
+    Sheet(bool, String, RawTable),
     GraphReady(Box<Graph>, Source, Mapping),
     ProjectReady(Box<Loaded>, PathBuf),
     /// Grafo para combinar o comparar con el actual y su nombre.

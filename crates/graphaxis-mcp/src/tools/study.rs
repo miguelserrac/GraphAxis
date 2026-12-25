@@ -1,7 +1,7 @@
 //! Análisis de estructura y comparación con otro grafo.
 
 use super::{
-    edge_json, flag, focus, graph, int, object, r, read_file, run, t, text, write::cell_json, Args,
+    edge_json, flag, focus, graph, int, object, r, read_data, run, t, text, write::cell_json, Args,
     Hub, ToolDef, ToolResult, MAX_ROWS,
 };
 use crate::{
@@ -188,7 +188,7 @@ pub fn compare(hub: &Hub, a: &Args<'_>, note: &mut String) -> ToolResult {
             let p = Project::load(path).map_err(|e| e.to_string())?;
             (p.project.name, p.graph)
         } else {
-            let g = read_file(a, directed)?.0;
+            let g = read_data(a, directed)?.0;
             let name = path.file_name().unwrap_or_default();
             (name.to_string_lossy().into_owned(), g)
         };

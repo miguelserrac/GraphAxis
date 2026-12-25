@@ -99,6 +99,7 @@ impl App {
                 edges: path.clone(),
                 nodes: None,
                 query: None,
+                node_sheet: None,
             };
             Some(match io::open(&path) {
                 Ok(Imported::Graph(g)) if aside => {
@@ -109,6 +110,10 @@ impl App {
                 Ok(Imported::Tables { edges, nodes }) => Event::Tables(Box::new(
                     ImportDraft::new(path, edges, nodes).into_dest(dest),
                 )),
+                Ok(Imported::Workbook { sheets }) => match ImportDraft::workbook(path, sheets) {
+                    Ok(d) => Event::Tables(Box::new(d.into_dest(dest))),
+                    Err(e) => Event::Failed("open", e.text(l)),
+                },
                 Ok(Imported::Database { tables }) => Event::Tables(Box::new(
                     ImportDraft::database(path, tables).into_dest(dest),
                 )),
@@ -196,17 +201,31 @@ impl App {
             Event::Picked(Pick::Combine, p) => self.open_path(&p, Dest::Combine),
             Event::Picked(Pick::Compare, p) => self.open_path(&p, Dest::Compare),
             Event::Picked(Pick::NodeTable, p) => self.spawn("open", move || {
-                Some(match io::read_table(&p) {
-                    Ok(t) => Event::NodeTable(p, t),
+                let sheets = if io::is_workbook(&p) {
+                    io::workbook_sheets(&p).unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                let sheet = match io::guess_sheets(&p, &sheets) {
+                    (_, Some(n)) => Some(n),
+                    (e, _) => e,
+                };
+                Some(match io::read_table(&p, sheet.as_deref()) {
+                    Ok(t) => Event::NodeTable(p, t, sheets, sheet),
                     Err(e) => Event::Failed("open", e.text(l)),
                 })
             }),
             Event::Picked(Pick::SaveAs, p) => self.save_to(s, p),
             Event::Picked(Pick::Export(f), p) => self.export(s, f, p),
             Event::Tables(d) => self.dialog = Some(Dialog::Import(d)),
-            Event::NodeTable(p, t) => {
+            Event::Sheet(nodes, name, t) => {
                 if let Some(Dialog::Import(d)) = &mut self.dialog {
-                    d.set_nodes(p, t);
+                    d.set_sheet(nodes, name, t);
+                }
+            }
+            Event::NodeTable(p, t, sheets, sheet) => {
+                if let Some(Dialog::Import(d)) = &mut self.dialog {
+                    d.set_nodes(p, t, sheets, sheet);
                 }
             }
             Event::GraphReady(g, source, mapping) => {

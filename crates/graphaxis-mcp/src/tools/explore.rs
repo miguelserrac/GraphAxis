@@ -45,7 +45,7 @@ pub(super) fn summary(s: &SharedGraphState) -> ToolResult {
 
 pub(super) fn import(hub: &Hub, a: &Args<'_>, note: &mut String) -> ToolResult {
     write::check_unsaved(hub, a)?;
-    let (g, source, mapping) = read_file(a, true)?;
+    let (g, source, mapping) = read_data(a, true)?;
     note.clone_from(&g.name);
     let roles = mapping
         .as_ref()
@@ -59,7 +59,7 @@ pub(super) fn import(hub: &Hub, a: &Args<'_>, note: &mut String) -> ToolResult {
 
 /// Lee un archivo de datos con las columnas que indiquen los argumentos. Los
 /// formatos de grafo no necesitan asignar columnas.
-pub(super) fn read_file(
+pub(super) fn read_data(
     a: &Args<'_>,
     directed: bool,
 ) -> Result<(Graph, Source, Option<Mapping>), String> {
@@ -70,31 +70,27 @@ pub(super) fn read_file(
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
     let e = |e: graphaxis_core::Error| e.to_string();
+    // En un libro, la hoja de nodos se propone por su nombre.
+    let (mut edge_sheet, mut node_sheet) =
+        (a.str("edge_sheet"), a.str("node_sheet").map(str::to_owned));
+    let guess;
+    if io::is_workbook(&path) {
+        guess = io::guess_sheets(&path, &io::workbook_sheets(&path).map_err(e)?);
+        edge_sheet = edge_sheet.or(guess.0.as_deref());
+        if nodes_path.is_none() && node_sheet.is_none() {
+            node_sheet = guess.1.clone().filter(|n| Some(&**n) != edge_sheet);
+        }
+    }
     let source = Source::File {
         edges: path.clone(),
-        nodes: nodes_path.clone(),
-        query: a.str("query").map(str::to_owned),
+        nodes: nodes_path,
+        query: a.str("query").or(edge_sheet).map(str::to_owned),
+        node_sheet,
     };
-    let (edges, inner) = match io::open(&path).map_err(e)? {
-        Imported::Graph(g) => return Ok((*g, source, None)),
+    let (edges, nodes) = match read_file(&source).map_err(e)? {
         Imported::Tables { edges, nodes } => (edges, nodes),
-        Imported::Database { tables } => {
-            let q = match a.str("query") {
-                Some(q) => q.to_owned(),
-                None if tables.len() == 1 => tables[0].clone(),
-                None => {
-                    return Err(format!(
-                        "Set `query` to a table or SELECT. Tables: {}",
-                        tables.join(", ")
-                    ))
-                }
-            };
-            (io::sqlite_query(&path, &q).map_err(e)?, None)
-        }
-    };
-    let nodes = match &nodes_path {
-        Some(p) => Some(io::read_table(p).map_err(e)?),
-        None => inner,
+        Imported::Graph(g) => return Ok((*g, source, None)),
+        _ => return Err("Unsupported file".into()),
     };
     let mut m = io::guess_mapping(&edges, nodes.as_ref());
     let set = |k: &str, slot: &mut Option<String>| {

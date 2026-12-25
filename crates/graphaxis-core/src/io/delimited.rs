@@ -106,7 +106,7 @@ pub(crate) fn parse_delimited(text: &str) -> Result<RawTable> {
     Ok(RawTable { names, cols })
 }
 
-fn infer(col: TextColumn, comma_decimals: bool) -> ColumnData {
+pub(super) fn infer(col: TextColumn, comma_decimals: bool) -> ColumnData {
     match col.infer() {
         ColumnData::Text(t) if comma_decimals && t.pool_len() > 0 => {
             let ok = (0..t.pool_len() as u32)

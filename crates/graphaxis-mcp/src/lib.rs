@@ -16,6 +16,7 @@ pub mod session;
 pub mod state;
 pub mod supply;
 pub mod tools;
+pub mod workbook;
 
 pub use config::McpConfig;
 pub use history::Applied;

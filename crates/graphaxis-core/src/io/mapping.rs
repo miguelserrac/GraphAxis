@@ -132,6 +132,16 @@ fn guess(t: &RawTable, keys: &[&str], used: &[&str]) -> Option<String> {
     })
 }
 
+/// Si las cabeceras son las de una lista de aristas o las de una de nodos.
+pub(super) fn looks_like(t: &RawTable) -> (bool, bool) {
+    let has = |keys: &[&str]| {
+        let low = |n: &String| n.trim().to_lowercase();
+        t.names.iter().any(|n| keys.contains(&&*low(n)))
+    };
+    let edges = has(SOURCE) && has(TARGET);
+    (edges, !edges && has(ID))
+}
+
 /// Propone un mapeo a partir de los nombres y tipos de columna.
 pub fn guess_mapping(edges: &RawTable, nodes: Option<&RawTable>) -> Mapping {
     let nth = |i: usize| edges.names.get(i).cloned().unwrap_or_default();

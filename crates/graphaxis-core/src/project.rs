@@ -29,9 +29,12 @@ pub enum Source {
         edges: PathBuf,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         nodes: Option<PathBuf>,
-        /// Tabla o consulta cuando el origen es SQLite.
+        /// Tabla o consulta de SQLite, u hoja de aristas de un libro.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         query: Option<String>,
+        /// Hoja de nodos de un libro.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        node_sheet: Option<String>,
     },
 }
 
@@ -345,39 +348,66 @@ pub fn load_source(source: &Source, mapping: &Mapping, name: &str) -> Result<Gra
                     format!("Unknown demo dataset: {demo}"),
                 )
             }),
-        Source::File {
-            edges,
-            nodes,
-            query,
-        } => {
-            let (et, nt) = match io::open(edges)? {
-                Imported::Graph(g) => return Ok(*g),
-                Imported::Tables { edges, nodes } => (edges, nodes),
-                Imported::Database { tables } => {
-                    let q = match query {
-                        Some(q) => q.clone(),
-                        None if tables.len() == 1 => tables[0].clone(),
-                        None => {
-                            return Err(Error::invalid(
-                                format!(
-                                    "Indica una tabla o consulta SELECT. Tablas: {}",
-                                    tables.join(", ")
-                                ),
-                                format!(
-                                    "Provide a table or a SELECT query. Tables: {}",
-                                    tables.join(", ")
-                                ),
-                            ))
-                        }
-                    };
-                    (io::sqlite_query(edges, &q)?, None)
+        Source::File { .. } => match read_file(source)? {
+            Imported::Tables { edges, nodes } => {
+                io::build_graph(name, &edges, nodes.as_ref(), mapping)
+            }
+            Imported::Graph(g) => Ok(*g),
+            _ => unreachable!("read_file resuelve tablas y hojas"),
+        },
+    }
+}
+
+/// Lee un origen de archivo: un grafo completo o sus tablas ya elegidas.
+pub fn read_file(source: &Source) -> Result<Imported> {
+    let Source::File {
+        edges,
+        nodes,
+        query,
+        node_sheet,
+    } = source
+    else {
+        return Err(Error::invalid(
+            "El origen no es un archivo",
+            "The source is not a file",
+        ));
+    };
+    let (et, nt) = match io::open(edges)? {
+        Imported::Tables { edges, nodes } => (edges, nodes),
+        Imported::Database { tables } => {
+            let q = match query {
+                Some(q) => q.clone(),
+                None if tables.len() == 1 => tables[0].clone(),
+                None => {
+                    let list = tables.join(", ");
+                    return Err(Error::invalid(
+                        format!("Indica una tabla o consulta SELECT. Tablas: {list}"),
+                        format!("Provide a table or a SELECT query. Tables: {list}"),
+                    ));
                 }
             };
-            let nt = match nodes {
-                Some(p) => Some(io::read_table(p)?),
-                None => nt,
-            };
-            io::build_graph(name, &et, nt.as_ref(), mapping)
+            (io::sqlite_query(edges, &q)?, None)
         }
-    }
+        Imported::Workbook { sheets } => {
+            let guess = io::guess_sheets(edges, &sheets);
+            let et = match query.as_ref().or(guess.0.as_ref()) {
+                Some(q) => io::read_sheet(edges, q)?,
+                None => io::read_sheet(edges, "")?,
+            };
+            let nt = match node_sheet {
+                Some(n) if nodes.is_none() => Some(io::read_sheet(edges, n)?),
+                _ => None,
+            };
+            (et, nt)
+        }
+        g => return Ok(g),
+    };
+    let nt = match nodes {
+        Some(p) => Some(io::read_table(p, node_sheet.as_deref())?),
+        None => nt,
+    };
+    Ok(Imported::Tables {
+        edges: et,
+        nodes: nt,
+    })
 }

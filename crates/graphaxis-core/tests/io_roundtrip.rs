@@ -173,7 +173,10 @@ fn csv_pair_with_mapping_and_policy() {
     )
     .unwrap();
     std::fs::write(&n, "id;name;type\n1;Uno;a\n2;Dos;b\n9;Aislado;a\n").unwrap();
-    let (et, nt) = (io::read_table(&e).unwrap(), io::read_table(&n).unwrap());
+    let (et, nt) = (
+        io::read_table(&e, None).unwrap(),
+        io::read_table(&n, None).unwrap(),
+    );
     let mut m = io::guess_mapping(&et, Some(&nt));
     assert_eq!((m.source.as_str(), m.target.as_str()), ("from", "to"));
     assert_eq!(m.weight.as_deref(), Some("amount"));

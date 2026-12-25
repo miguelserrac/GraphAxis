@@ -47,6 +47,8 @@ pub(super) fn with_file_roles(mut props: Value) -> Value {
     let roles = json!({
         "nodes_path": text("Optional absolute path of a node table."),
         "query": text("SQLite only: table name or read-only SELECT."),
+        "edge_sheet": text("Excel only: sheet with the edges. Guessed from the sheet names if omitted."),
+        "node_sheet": text("Excel only: sheet with the nodes, in `nodes_path` or in the same workbook."),
         "source": text("Source column."),
         "target": text("Target column."),
         "weight": text("Weight column."),
