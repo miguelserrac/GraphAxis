@@ -3,7 +3,7 @@
 use graphaxis_algo::Task;
 use graphaxis_core::{
     demos::Demo,
-    detect::Measure,
+    detect::{Measure, Roles},
     io::Mapping,
     project::{Project, Source},
     view::metric,
@@ -138,7 +138,7 @@ fn roles_travel_with_the_project_and_follow_renames() {
     let mut r = s.roles.clone();
     r.cost = Some("lead_time_days".into());
     r.capacity = Some(String::new());
-    r.measure = Measure::Cost;
+    r.measure = Some(Measure::Cost);
     s.set_roles(r);
     s.apply_edit("c", "c", |e| {
         e.rename_column(On::Edges, "lead_time_days", "días")
@@ -152,6 +152,27 @@ fn roles_travel_with_the_project_and_follow_renames() {
     t.open(Project::load(&path).unwrap());
     std::fs::remove_dir_all(&dir).unwrap();
     let r = t.supply_roles();
-    assert_eq!((r.cost.as_deref(), r.capacity), (Some("días"), None));
-    assert_eq!(r.measure, Measure::Cost);
+    assert_eq!(
+        (r.cost.as_deref(), r.capacity.as_deref()),
+        (Some("días"), None)
+    );
+    assert_eq!(r.measure(), Measure::Cost);
+}
+
+#[test]
+fn the_measure_defaults_to_the_first_column_available() {
+    let mut s = demo();
+    assert_eq!(s.supply_roles().measure(), Measure::Cost);
+    // Sin columna de coste se pasa al tiempo; lo elegido manda si existe.
+    let mut r = s.roles.clone();
+    r.cost = Some(String::new());
+    s.set_roles(r.clone());
+    assert_eq!(s.supply_roles().measure(), Measure::Time);
+    r.measure = Some(Measure::Hops);
+    s.set_roles(r.clone());
+    assert_eq!(s.supply_roles().measure(), Measure::Hops);
+    r.measure = Some(Measure::Distance);
+    s.set_roles(r);
+    assert_eq!(s.supply_roles().measure(), Measure::Time);
+    assert_eq!(Roles::default().measure(), Measure::Hops);
 }

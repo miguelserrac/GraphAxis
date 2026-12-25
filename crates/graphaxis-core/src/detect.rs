@@ -92,7 +92,8 @@ pub struct Roles {
     pub capacity: Option<String>,
     pub supply: Option<String>,
     pub demand: Option<String>,
-    pub measure: Measure,
+    /// Lo que se minimiza. Sin elegir, la primera columna disponible.
+    pub measure: Option<Measure>,
     /// No aplicar la oferta y la demanda como límites de los nodos elegidos.
     pub unlimited: bool,
 }
@@ -119,6 +120,19 @@ impl Roles {
             measure: self.measure,
             unlimited: self.unlimited,
         }
+    }
+
+    /// Lo que se minimiza: lo elegido si sigue disponible y, si no, coste,
+    /// tiempo o distancia. Sin esas columnas se cuentan saltos.
+    pub fn measure(&self) -> Measure {
+        let known = |m: &Measure| self.column(*m).is_some();
+        let chosen = self
+            .measure
+            .filter(|m| matches!(m, Measure::Hops | Measure::Weight) || known(m));
+        let auto = [Measure::Cost, Measure::Time, Measure::Distance];
+        chosen
+            .or_else(|| auto.into_iter().find(known))
+            .unwrap_or_default()
     }
 
     /// Columna de arista que corresponde a una medida.

@@ -176,7 +176,7 @@ impl App {
             }
         }
         self.measure_field(ui, s);
-        let by = roles.measure;
+        let by = roles.measure();
         let ends = match (s.terminals.0.as_slice(), s.terminals.1.as_slice()) {
             ([a], [b]) => Some((*a, *b)),
             _ => None,
@@ -276,17 +276,15 @@ impl App {
             .filter(|&m| matches!(m, Measure::Hops | Measure::Weight) || roles.column(m).is_some())
             .map(|m| (m, measure_name(m, l).to_owned()))
             .collect();
-        let mut m = roles.measure;
-        if !items.iter().any(|x| x.0 == m) {
-            m = Measure::Hops;
-        }
+        let now = roles.measure();
+        let mut m = now;
         field(ui, l.t("Minimizar", "Minimise"), |ui| {
             let w = ui.available_width();
             combo(ui, "measure", &mut m, &items, w);
         });
-        if m != roles.measure {
+        if m != now {
             let mut x = s.roles.clone();
-            x.measure = m;
+            x.measure = Some(m);
             s.set_roles(x);
             s.dirty = true;
         }
@@ -686,11 +684,7 @@ impl App {
         s.set_dropped(&nodes, &[]);
         s.scenario = None;
         self.settings.inspector_open = true;
-        let roles = s.supply_roles();
-        let by = match roles.measure {
-            m if roles.column(m).is_some() || m == Measure::Weight => m,
-            _ => Measure::Hops,
-        };
+        let by = s.supply_roles().measure();
         self.run(s, Job::Regional { zone, by });
     }
 

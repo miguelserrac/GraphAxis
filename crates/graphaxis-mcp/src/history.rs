@@ -799,7 +799,7 @@ impl SharedGraphState {
                 if !self.can_flow() {
                     return None;
                 }
-                let by = self.supply_roles().measure;
+                let by = self.supply_roles().measure();
                 Job::MinCost { by }
             }
             _ => return None,
