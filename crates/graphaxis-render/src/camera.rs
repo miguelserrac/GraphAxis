@@ -5,12 +5,16 @@ pub struct Camera {
     pub center: [f32; 2],
     /// Puntos lógicos por unidad de mundo.
     pub zoom: f32,
+    /// Vista de mapa: otros límites de zoom y nodos que apenas crecen con él.
+    pub map: bool,
     target_center: [f32; 2],
     target_zoom: f32,
 }
 
 pub const MIN_ZOOM: f32 = 1e-4;
 pub const MAX_ZOOM: f32 = 60.0;
+/// En el mapa, desde el mundo entero hasta unos 5 m por punto.
+pub const MAP_ZOOM: [f32; 2] = [0.05, 2000.0];
 
 impl Default for Camera {
     fn default() -> Self {
@@ -20,12 +24,36 @@ impl Default for Camera {
 
 impl Camera {
     pub fn at(center: [f32; 2], zoom: f32) -> Self {
-        let zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        Self::new(center, zoom, false)
+    }
+
+    pub fn new(center: [f32; 2], zoom: f32, map: bool) -> Self {
+        let [lo, hi] = Self::limits(map);
+        let zoom = zoom.clamp(lo, hi);
         Self {
             center,
             zoom,
+            map,
             target_center: center,
             target_zoom: zoom,
+        }
+    }
+
+    fn limits(map: bool) -> [f32; 2] {
+        if map {
+            MAP_ZOOM
+        } else {
+            [MIN_ZOOM, MAX_ZOOM]
+        }
+    }
+
+    /// Escala de nodos y grosores. En el mapa crecen despacio: a escala de calle
+    /// un nodo sigue siendo un punto.
+    pub fn node_zoom(&self) -> f32 {
+        if self.map {
+            map_node_zoom(self.zoom)
+        } else {
+            self.zoom
         }
     }
 
@@ -57,15 +85,17 @@ impl Camera {
     /// Zoom manteniendo fijo el punto bajo el cursor.
     pub fn zoom_at(&mut self, p: [f32; 2], factor: f32) {
         let w = self.to_world(p);
-        let z = (self.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
-        *self = Self::at([w[0] - p[0] / z, w[1] - p[1] / z], z);
+        let [lo, hi] = Self::limits(self.map);
+        let z = (self.zoom * factor).clamp(lo, hi);
+        *self = Self::new([w[0] - p[0] / z, w[1] - p[1] / z], z, self.map);
     }
 
     /// Fija el destino de la animación.
     pub fn fly_to(&mut self, center: [f32; 2], zoom: f32) {
         if center.iter().all(|c| c.is_finite()) && zoom.is_finite() {
             self.target_center = center;
-            self.target_zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+            let [lo, hi] = Self::limits(self.map);
+            self.target_zoom = zoom.clamp(lo, hi);
         }
     }
 
@@ -104,6 +134,10 @@ impl Camera {
         self.zoom *= (self.target_zoom / self.zoom).powf(k);
         true
     }
+}
+
+pub fn map_node_zoom(zoom: f32) -> f32 {
+    (0.55 * (zoom / 0.3).powf(0.22)).clamp(0.4, 2.4)
 }
 
 /// Caja envolvente de los puntos indicados.

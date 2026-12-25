@@ -37,7 +37,12 @@ pub enum LeftTab {
 }
 
 /// Columnas ofrecidas para mapeo visual.
-fn column_items(t: &Table, l: Lang, numeric: bool, none: &str) -> Vec<(Option<String>, String)> {
+pub fn column_items(
+    t: &Table,
+    l: Lang,
+    numeric: bool,
+    none: &str,
+) -> Vec<(Option<String>, String)> {
     let mut v = vec![(None, none.to_owned())];
     v.extend(
         t.columns()
@@ -54,7 +59,14 @@ impl App {
         let t = Tokens::of(ui);
         let items = [
             (LeftTab::Data, l.t("Datos", "Data").to_owned()),
-            (LeftTab::Layout, "Layout".to_owned()),
+            (
+                LeftTab::Layout,
+                if s.map_mode {
+                    l.t("Mapa", "Map").to_owned()
+                } else {
+                    "Layout".to_owned()
+                },
+            ),
             (
                 LeftTab::Algorithms,
                 l.t("Algoritmos", "Algorithms").to_owned(),
@@ -194,6 +206,10 @@ impl App {
         field(ui, l.t("Tamaño por", "Size by"), |ui| {
             let items = column_items(&g.nodes, l, true, l.t("Uniforme", "Uniform"));
             changed |= combo(ui, "size", &mut style.size_by, &items, w(ui));
+        });
+        field(ui, l.t("Grosor por", "Width by"), |ui| {
+            let items = column_items(&g.edges, l, true, l.t("Peso", "Weight"));
+            changed |= combo(ui, "width", &mut style.width_by, &items, w(ui));
         });
         field(ui, l.t("Paleta", "Palette"), |ui| {
             let items: Vec<_> = Palette::ALL
@@ -400,6 +416,11 @@ impl App {
     fn layout_tab(&mut self, ui: &mut Ui, s: &mut SharedGraphState) {
         let l = self.lang();
         let t = Tokens::of(ui);
+        if self.on_map() {
+            self.map_settings(ui, s);
+            self.saved_views(ui, s);
+            return;
+        }
         section(ui, l.t("Motor", "Engine"));
         for k in LayoutKind::ALL {
             let on = s.layout == k;
@@ -553,6 +574,11 @@ impl App {
                 self.reseed(s);
             }
         });
+        self.saved_views(ui, s);
+    }
+
+    fn saved_views(&mut self, ui: &mut Ui, s: &mut SharedGraphState) {
+        let l = self.lang();
         section(ui, l.t("Vistas guardadas", "Saved views"));
         ui.horizontal(|ui| {
             let w = ui.available_width() - 36.0;

@@ -100,6 +100,10 @@ pub mod column {
     pub const NOTE: &str = "note";
     /// De dónde sale una arista; vacío si venía en los datos.
     pub const LINK_ORIGIN: &str = "link_origin";
+    /// Cómo se han obtenido las coordenadas de un nodo.
+    pub const PRECISION: &str = "location_precision";
+    /// Longitud de una arista en kilómetros.
+    pub const DISTANCE: &str = "distance_km";
     const SUGGESTED: &str = "suggested";
 
     /// Valor de [`LINK_ORIGIN`] para una sugerencia aceptada.
@@ -278,6 +282,9 @@ impl LayoutKind {
 pub struct VisualStyle {
     pub color_by: Option<String>,
     pub size_by: Option<String>,
+    /// Columna numérica que da el grosor de las aristas; sin ella, el peso.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width_by: Option<String>,
     pub palette: Palette,
     pub edge_opacity: f32,
     pub node_scale: f32,
@@ -290,6 +297,7 @@ impl Default for VisualStyle {
         Self {
             color_by: None,
             size_by: Some(metric::DEGREE.into()),
+            width_by: None,
             palette: Palette::Forest,
             edge_opacity: 0.45,
             node_scale: 1.0,

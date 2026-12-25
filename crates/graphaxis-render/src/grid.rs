@@ -87,10 +87,11 @@ impl SpatialGrid {
         pos: &[[f32; 2]],
         radii: &[f32],
         w: [f32; 2],
-        zoom: f32,
+        // Puntos por unidad de las posiciones y de los radios.
+        (zoom, scale): (f32, f32),
         slack: f32,
     ) -> Option<u32> {
-        let reach = (node_radius_px(self.max_radius, zoom) + slack) / zoom;
+        let reach = (node_radius_px(self.max_radius, scale) + slack) / zoom;
         let mut best: Option<(f32, u32)> = None;
         self.visit(
             [w[0] - reach, w[1] - reach],
@@ -99,7 +100,7 @@ impl SpatialGrid {
                 let p = pos[u as usize];
                 let d = (p[0] - w[0]).hypot(p[1] - w[1]) * zoom;
                 // Distancia al borde: favorece al nodo pequeño dibujado sobre otro.
-                let gap = d - node_radius_px(radii[u as usize], zoom);
+                let gap = d - node_radius_px(radii[u as usize], scale);
                 if gap <= slack && best.is_none_or(|b| (d, u) < (b.0, b.1)) {
                     best = Some((d, u));
                 }
@@ -149,7 +150,10 @@ mod tests {
                     })
                     .filter(|&(d, u)| d - node_radius_px(radii[u as usize], zoom) <= 2.0)
                     .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-                assert_eq!(g.pick(&pos, &radii, w, zoom, 2.0), brute.map(|b| b.1));
+                assert_eq!(
+                    g.pick(&pos, &radii, w, (zoom, zoom), 2.0),
+                    brute.map(|b| b.1)
+                );
             }
             let hi = [w[0] + 120.0, w[1] + 60.0];
             let brute: Vec<u32> = ids

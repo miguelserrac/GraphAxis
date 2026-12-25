@@ -48,6 +48,7 @@ pub enum Icon {
     Refresh,
     History,
     Text,
+    Map,
 }
 
 /// Dibuja `icon` centrado en `rect`.
@@ -271,6 +272,12 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
         Icon::Text => {
             line(&[(3.0, 3.6), (13.0, 3.6)]);
             line(&[(8.0, 3.6), (8.0, 13.0)]);
+        }
+        Icon::Map => {
+            line(&[(6.0, 2.8), (10.0, 4.4), (13.6, 2.8), (13.6, 11.6)]);
+            line(&[(13.6, 11.6), (10.0, 13.2), (6.0, 11.6), (2.4, 13.2)]);
+            line(&[(2.4, 13.2), (2.4, 4.4), (6.0, 2.8), (6.0, 11.6)]);
+            line(&[(10.0, 4.4), (10.0, 13.2)]);
         }
         Icon::Undo => {
             line(&[(5.8, 3.0), (2.8, 6.0), (5.8, 9.0)]);

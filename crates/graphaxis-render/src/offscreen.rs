@@ -4,7 +4,8 @@ use crate::{
     pipeline::{FrameParams, GraphRenderer},
     scene::Scene,
 };
-use std::path::Path;
+use graphaxis_geo::MapMesh;
+use std::{path::Path, sync::Arc};
 
 pub struct Image {
     pub width: u32,
@@ -19,6 +20,7 @@ pub fn render(
     queue: &wgpu::Queue,
     scene: &Scene,
     positions: &[[f32; 2]],
+    map: Option<&Arc<MapMesh>>,
     params: &FrameParams,
 ) -> Result<Image, String> {
     let limit = device.limits().max_texture_dimension_2d;
@@ -28,7 +30,7 @@ pub fn render(
     }
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let mut r = GraphRenderer::new(device, format);
-    r.upload(device, queue, scene, positions, 0, params);
+    r.upload(device, queue, scene, (positions, 0), map, params);
     let rgba = capture(device, queue, w, h, format, |encoder, view| {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("graphaxis export"),

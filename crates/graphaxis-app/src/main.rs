@@ -12,6 +12,7 @@ mod editors;
 mod export;
 mod icons;
 mod interact;
+mod map;
 mod names;
 mod palette;
 mod panels;

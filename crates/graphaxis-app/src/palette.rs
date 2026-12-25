@@ -332,6 +332,31 @@ impl App {
                     Cmd::Fit,
                 ),
                 (
+                    if s.map_mode {
+                        l.t("Ver como grafo", "Show as graph")
+                    } else {
+                        l.t("Ver en el mapa", "Show on the map")
+                    },
+                    "M",
+                    Icon::Map,
+                    Cmd::Map(!s.map_mode),
+                ),
+                (
+                    l.t(
+                        "Buscar ubicaciones por ciudad y país",
+                        "Find locations by city and country",
+                    ),
+                    "",
+                    Icon::Search,
+                    Cmd::Resolve,
+                ),
+                (
+                    l.t("Calcular distancias en km", "Calculate distances in km"),
+                    "",
+                    Icon::Edge,
+                    Cmd::Distances,
+                ),
+                (
                     l.t("Pausar o reanudar la física", "Pause or resume physics"),
                     if l == Lang::Es { "Espacio" } else { "Space" },
                     Icon::Play,

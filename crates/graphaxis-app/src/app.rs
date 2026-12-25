@@ -7,11 +7,13 @@ use crate::{
     edit::{Autosave, Recalc, Role},
     export::Format,
     interact::{Editing, Tool},
+    map::MapState,
     names,
     palette::PaletteState,
     panels::{
         drawer::{Tab, TableState},
         left::LeftTab,
+        places::PlaceForms,
         relations::RelationForms,
         status::thousands,
     },
@@ -76,6 +78,9 @@ type MapKey = (
     (usize, Lang),
 );
 
+/// Versión del estado, tema, acento y, en el mapa, zoom y coordenadas.
+type SceneKey = (Option<u64>, bool, [u8; 3], (i32, u64));
+
 /// Mapeo visual derivado de columnas; se recalcula solo si cambian.
 struct Mapped {
     key: MapKey,
@@ -104,12 +109,17 @@ pub struct App {
     pub position_version: u64,
     seen_frame: usize,
     pub scene: Arc<Scene>,
-    scene_key: (u64, bool, [u8; 3]),
+    scene_key: SceneKey,
     mapped: Option<Mapped>,
     pub radii: Arc<Vec<f32>>,
     pub ranking: Vec<u32>,
     pub bends: Vec<i8>,
     pub ghosts: Ghosts,
+    /// Solo existe mientras se ve el mapa.
+    pub map: Option<Box<MapState>>,
+    /// Último encuadre del mapa y versión del grafo que lo tenía.
+    pub(crate) map_camera: Option<Camera>,
+    pub(crate) map_seen: u64,
     pub camera: Camera,
     /// La cámara sigue al layout hasta que el usuario la mueve.
     pub auto_fit: bool,
@@ -241,12 +251,15 @@ impl App {
             position_version: 0,
             seen_frame: usize::MAX,
             scene: Arc::default(),
-            scene_key: (u64::MAX, true, [0; 3]),
+            scene_key: SceneKey::default(),
             mapped: None,
             radii: Arc::default(),
             ranking: Vec::new(),
             bends: Vec::new(),
             ghosts: Ghosts::default(),
+            map: None,
+            map_camera: None,
+            map_seen: u64::MAX,
             camera: Camera::default(),
             auto_fit: true,
             canvas: [800.0, 600.0],
@@ -436,7 +449,7 @@ impl eframe::App for App {
         self.show_dialogs(s);
         self.show_palette(s);
         // Lo cambiado por los paneles llega a la escena en el fotograma siguiente.
-        if s.version != self.scene_key.0 {
+        if self.scene_key.0 != Some(s.version) {
             ui.ctx().request_repaint();
         }
     }

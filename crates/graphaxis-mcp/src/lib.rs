@@ -4,6 +4,7 @@
 //! las órdenes visuales llegan a la interfaz por un canal y un repintado.
 
 pub mod config;
+pub mod geo;
 pub mod history;
 pub mod jobs;
 pub mod protocol;

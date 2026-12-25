@@ -520,7 +520,21 @@ impl SharedGraphState {
         {
             *c = now(On::Nodes, c);
         }
+        if let Some(c) = &mut style.width_by {
+            *c = now(On::Edges, c);
+        }
+        let geo = &mut self.geo;
+        for c in [&mut geo.lat, &mut geo.lon, &mut geo.city, &mut geo.country]
+            .into_iter()
+            .flatten()
+        {
+            *c = now(On::Nodes, c);
+        }
         let Some(g) = &self.graph else { return };
+        let width = style.width_by.as_ref().and_then(|c| g.edges.data(c));
+        if width.is_none_or(|c| !c.is_numeric()) {
+            style.width_by = None;
+        }
         let has = |c: &Option<String>| c.as_ref().is_some_and(|c| g.nodes.data(c).is_some());
         if style.color_by.is_some() && !has(&style.color_by) {
             style.color_by = None;

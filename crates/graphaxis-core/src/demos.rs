@@ -14,14 +14,16 @@ pub enum Demo {
     SupplyChain,
     SoftwareDeps,
     Community10k,
+    GeoSupply,
 }
 
 impl Demo {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Fraud,
         Self::SupplyChain,
         Self::SoftwareDeps,
         Self::Community10k,
+        Self::GeoSupply,
     ];
 
     pub fn key(self) -> &'static str {
@@ -30,6 +32,7 @@ impl Demo {
             Self::SupplyChain => "supply_chain",
             Self::SoftwareDeps => "software_deps",
             Self::Community10k => "community_10k",
+            Self::GeoSupply => "geo_supply",
         }
     }
 
@@ -44,6 +47,7 @@ impl Demo {
             Self::SupplyChain => 20_260_102,
             Self::SoftwareDeps => 20_260_103,
             Self::Community10k => 20_260_104,
+            Self::GeoSupply => 20_260_105,
         }
     }
 
@@ -54,9 +58,12 @@ impl Demo {
             Self::SupplyChain => supply_chain(rng),
             Self::SoftwareDeps => software_deps(rng),
             Self::Community10k => community(rng),
+            Self::GeoSupply => geo::build(rng),
         }
     }
 }
+
+mod geo;
 
 const DAY: i64 = 86_400;
 
@@ -487,6 +494,7 @@ mod tests {
             (Demo::SupplyChain, 420, 1_400),
             (Demo::SoftwareDeps, 600, 1_900),
             (Demo::Community10k, 10_000, 45_000),
+            (Demo::GeoSupply, 150, 385),
         ];
         for (demo, n, m) in expect {
             let g = demo.build();
@@ -507,7 +515,12 @@ mod tests {
 
     #[test]
     fn generation_is_deterministic() {
-        for demo in [Demo::Fraud, Demo::SupplyChain, Demo::SoftwareDeps] {
+        for demo in [
+            Demo::Fraud,
+            Demo::SupplyChain,
+            Demo::SoftwareDeps,
+            Demo::GeoSupply,
+        ] {
             assert_eq!(demo.build().hash(), demo.build().hash());
         }
     }

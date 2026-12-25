@@ -19,6 +19,7 @@ path = "src/bin/graphaxis-mcp.rs"
 
 [dependencies]
 graphaxis-core.workspace = true
+graphaxis-geo.workspace = true
 graphaxis-layout.workspace = true
 graphaxis-algo.workspace = true
 serde.workspace = true

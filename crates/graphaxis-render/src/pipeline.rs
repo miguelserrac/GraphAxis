@@ -6,6 +6,7 @@ use crate::{
 };
 use bytemuck::{Pod, Zeroable};
 use egui_wgpu::{CallbackResources, CallbackTrait, ScreenDescriptor};
+use graphaxis_geo::MapMesh;
 use std::sync::Arc;
 use wgpu::util::DeviceExt as _;
 
@@ -23,6 +24,12 @@ struct Globals {
     alert: [f32; 4],
     background: [f32; 4],
     grid: [f32; 4],
+    land: [f32; 4],
+    coast: [f32; 4],
+    boundary: [f32; 4],
+    node_scale: f32,
+    // La alineación de `vec4` redondea el bloque a múltiplos de 16 bytes.
+    pad: [f32; 3],
 }
 
 /// Parámetros que cambian en cada fotograma.
@@ -83,12 +90,110 @@ impl Growable {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    module: &wgpu::ShaderModule,
+    format: wgpu::TextureFormat,
+    name: &str,
+    (vs, fs): (&str, &str),
+    buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
+    strip: bool,
+) -> wgpu::RenderPipeline {
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("graphaxis"),
+        bind_group_layouts: &[Some(layout)],
+        immediate_size: 0,
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(name),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some(vs),
+            compilation_options: Default::default(),
+            buffers,
+        },
+        primitive: wgpu::PrimitiveState {
+            topology: if strip {
+                wgpu::PrimitiveTopology::TriangleStrip
+            } else {
+                wgpu::PrimitiveTopology::TriangleList
+            },
+            ..Default::default()
+        },
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some(fs),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// Mapa base en la GPU. Solo existe mientras se muestra.
+struct BaseMap {
+    source: Arc<MapMesh>,
+    vertices: wgpu::Buffer,
+    triangles: wgpu::Buffer,
+    /// Segmentos de costa seguidos de los de frontera.
+    lines: wgpu::Buffer,
+}
+
+impl BaseMap {
+    fn new(device: &wgpu::Device, m: &Arc<MapMesh>) -> Self {
+        let make = |label, contents: &[u8], usage| {
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(label),
+                contents,
+                usage,
+            })
+        };
+        let mut lines: Vec<u8> = bytemuck::cast_slice(&m.coast).to_vec();
+        lines.extend_from_slice(bytemuck::cast_slice(&m.borders));
+        Self {
+            vertices: make(
+                "graphaxis land",
+                bytemuck::cast_slice(&m.vertices),
+                wgpu::BufferUsages::VERTEX,
+            ),
+            triangles: make(
+                "graphaxis land index",
+                bytemuck::cast_slice(&m.triangles),
+                wgpu::BufferUsages::INDEX,
+            ),
+            lines: make("graphaxis coast", &lines, wgpu::BufferUsages::VERTEX),
+            source: m.clone(),
+        }
+    }
+}
+
+struct MapPipelines {
+    land: wgpu::RenderPipeline,
+    coast: wgpu::RenderPipeline,
+    boundary: wgpu::RenderPipeline,
+}
+
 /// Recursos GPU de la escena.
 pub struct GraphRenderer {
     background: wgpu::RenderPipeline,
     edges: wgpu::RenderPipeline,
     arrows: wgpu::RenderPipeline,
     nodes: wgpu::RenderPipeline,
+    /// Se crean al abrir el mapa por primera vez.
+    map_pipelines: Option<MapPipelines>,
+    map: Option<BaseMap>,
+    module: wgpu::ShaderModule,
+    format: wgpu::TextureFormat,
     layout: wgpu::BindGroupLayout,
     bind: wgpu::BindGroup,
     globals: wgpu::Buffer,
@@ -135,44 +240,17 @@ impl GraphRenderer {
                 storage(2),
             ],
         });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("graphaxis"),
-            bind_group_layouts: &[Some(&layout)],
-            immediate_size: 0,
-        });
-        let make = |name: &str, vs, fs, buffers: &[Option<wgpu::VertexBufferLayout<'_>>], strip| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(name),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &module,
-                    entry_point: Some(vs),
-                    compilation_options: Default::default(),
-                    buffers,
-                },
-                primitive: wgpu::PrimitiveState {
-                    topology: if strip {
-                        wgpu::PrimitiveTopology::TriangleStrip
-                    } else {
-                        wgpu::PrimitiveTopology::TriangleList
-                    },
-                    ..Default::default()
-                },
-                depth_stencil: None,
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &module,
-                    entry_point: Some(fs),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
+        let make = |name, vs, fs, buffers: &[Option<wgpu::VertexBufferLayout<'_>>], strip| {
+            pipeline(
+                device,
+                &layout,
+                &module,
+                format,
+                name,
+                (vs, fs),
+                buffers,
+                strip,
+            )
         };
         let edge_layout = [Some(wgpu::VertexBufferLayout {
             array_stride: size_of::<EdgeInstance>() as u64,
@@ -203,6 +281,10 @@ impl GraphRenderer {
             ),
             nodes: make("graphaxis nodes", "vs_node", "fs_node", &node_layout, true),
             bind: Self::bind_group(device, &layout, &globals, &positions, &radii),
+            module: module.clone(),
+            map_pipelines: None,
+            map: None,
+            format,
             layout,
             globals,
             positions,
@@ -216,6 +298,41 @@ impl GraphRenderer {
             straight: 0,
             edge_count: 0,
             draw_arrows: false,
+        }
+    }
+
+    fn make_map(&self, device: &wgpu::Device) -> MapPipelines {
+        let point = [Some(wgpu::VertexBufferLayout {
+            array_stride: size_of::<[f32; 2]>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x2],
+        })];
+        let segment = [Some(wgpu::VertexBufferLayout {
+            array_stride: size_of::<[f32; 4]>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x4],
+        })];
+        let make = |name, entries, buffers: &[Option<wgpu::VertexBufferLayout<'_>>], strip| {
+            pipeline(
+                device,
+                &self.layout,
+                &self.module,
+                self.format,
+                name,
+                entries,
+                buffers,
+                strip,
+            )
+        };
+        MapPipelines {
+            land: make("graphaxis land", ("vs_land", "fs_land"), &point, false),
+            coast: make("graphaxis coast", ("vs_coast", "fs_line"), &segment, true),
+            boundary: make(
+                "graphaxis boundary",
+                ("vs_boundary", "fs_line"),
+                &segment,
+                true,
+            ),
         }
     }
 
@@ -252,10 +369,25 @@ impl GraphRenderer {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         scene: &Scene,
-        positions: &[[f32; 2]],
-        position_version: u64,
+        (positions, position_version): (&[[f32; 2]], u64),
+        map: Option<&Arc<MapMesh>>,
         p: &FrameParams,
     ) {
+        match map {
+            Some(m) => {
+                if self
+                    .map
+                    .as_ref()
+                    .is_none_or(|old| !Arc::ptr_eq(&old.source, m))
+                {
+                    self.map = Some(BaseMap::new(device, m));
+                }
+                if self.map_pipelines.is_none() {
+                    self.map_pipelines = Some(self.make_map(device));
+                }
+            }
+            None => self.map = None,
+        }
         let mut rebind = false;
         if self.position_version != position_version {
             rebind |= self
@@ -285,7 +417,7 @@ impl GraphRenderer {
                 &self.radii,
             );
         }
-        self.draw_arrows = p.arrows && p.camera.zoom >= ARROW_ZOOM;
+        self.draw_arrows = p.arrows && p.camera.node_zoom() >= ARROW_ZOOM;
         let g = Globals {
             center: p.camera.center,
             viewport: p.viewport,
@@ -297,7 +429,13 @@ impl GraphRenderer {
             accent: p.theme.accent,
             alert: p.theme.alert,
             background: p.theme.background,
-            grid: p.theme.grid,
+            // La retícula no significa nada sobre un mapa.
+            grid: if p.camera.map { [0.0; 4] } else { p.theme.grid },
+            land: p.theme.land,
+            coast: p.theme.coast,
+            boundary: p.theme.boundary,
+            node_scale: p.camera.node_zoom() * p.pixels_per_point,
+            pad: [0.0; 3],
         };
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
     }
@@ -306,6 +444,18 @@ impl GraphRenderer {
         pass.set_bind_group(0, &self.bind, &[]);
         pass.set_pipeline(&self.background);
         pass.draw(0..3, 0..1);
+        if let (Some(m), Some(p)) = (&self.map, &self.map_pipelines) {
+            let (coast, borders) = (m.source.coast.len() as u32, m.source.borders.len() as u32);
+            pass.set_pipeline(&p.land);
+            pass.set_vertex_buffer(0, m.vertices.slice(..));
+            pass.set_index_buffer(m.triangles.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..m.source.triangles.len() as u32, 0, 0..1);
+            pass.set_vertex_buffer(0, m.lines.slice(..));
+            pass.set_pipeline(&p.boundary);
+            pass.draw(0..4, coast..coast + borders);
+            pass.set_pipeline(&p.coast);
+            pass.draw(0..4, 0..coast);
+        }
         if self.edge_count > 0 {
             pass.set_vertex_buffer(0, self.edge_buf.buf.slice(..));
             pass.set_pipeline(&self.edges);
@@ -330,6 +480,8 @@ pub struct GraphCallback {
     pub scene: Arc<Scene>,
     pub positions: Arc<Vec<[f32; 2]>>,
     pub position_version: u64,
+    /// Mapa base, si se está viendo el mapa.
+    pub map: Option<Arc<MapMesh>>,
     pub params: FrameParams,
 }
 
@@ -347,8 +499,8 @@ impl CallbackTrait for GraphCallback {
                 device,
                 queue,
                 &self.scene,
-                &self.positions,
-                self.position_version,
+                (&self.positions, self.position_version),
+                self.map.as_ref(),
                 &self.params,
             );
         }

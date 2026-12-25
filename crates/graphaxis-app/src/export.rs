@@ -10,7 +10,7 @@ use egui::{pos2, vec2, Align2, Color32, FontId, LayerId, Pos2, Rect, Stroke, Str
 use graphaxis_algo::report::{self, ReportInput};
 use graphaxis_core::{io, view::Lang};
 use graphaxis_mcp::{state::now, SharedGraphState};
-use graphaxis_render::{node_radius_px, offscreen};
+use graphaxis_render::offscreen;
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,7 +82,7 @@ impl App {
     pub fn export(&mut self, s: &SharedGraphState, f: Format, path: PathBuf) {
         let Some(g) = s.graph.clone() else { return };
         let l = self.lang();
-        let positions = self.positions.clone();
+        let positions = s.positions();
         let colors = self.node_colors();
         if f == Format::Png {
             self.export_png(s, path);
@@ -164,9 +164,17 @@ impl App {
         let params = self.frame_params(s, self.canvas, scale);
         let overlay = self.overlay(s, scale);
         let (gpu, scene, pos) = (self.gpu.clone(), self.scene.clone(), self.positions.clone());
+        let map = self.base_map();
         self.spawn("export", move || {
             let render = || -> Result<(), String> {
-                let mut img = offscreen::render(&gpu.device, &gpu.queue, &scene, &pos, &params)?;
+                let mut img = offscreen::render(
+                    &gpu.device,
+                    &gpu.queue,
+                    &scene,
+                    &pos,
+                    map.as_ref(),
+                    &params,
+                )?;
                 let top = overlay.rasterize(&gpu.device, &gpu.queue, img.width, img.height)?;
                 blend(&mut img.rgba, &top);
                 img.save_png(&path)
@@ -206,7 +214,8 @@ impl App {
         textures.clear();
         let (scene, pos) = (self.scene.clone(), self.positions.clone());
         let title = s.name.clone();
-        move || crate::svg::document(&title, &scene, &pos, &params, &shapes)
+        let map = self.base_map();
+        move || crate::svg::document(&title, &scene, &pos, map.as_deref(), &params, &shapes)
     }
 
     fn overlay(&self, s: &SharedGraphState, scale: f32) -> Overlay {
@@ -262,6 +271,7 @@ impl App {
         let mut boxes: Vec<Rect> = Vec::new();
         self.paint_ghosts(p, rect, &t);
         self.paint_suggestions(p, s, rect, &t);
+        self.paint_map(p, rect, &t);
         if let Some(name) = self.legend_title(s) {
             let rows: Vec<(String, Color32)> = match self.legend() {
                 Legend::None => Vec::new(),
@@ -323,12 +333,16 @@ impl App {
             }
             let c = self.camera.to_screen(self.positions[u as usize]);
             let c = rect.center() + vec2(c[0], c[1]);
-            let r = node_radius_px(self.radii[u as usize], self.camera.zoom);
-            if !s.masks.is_node_visible(u) || !rect.contains(c) || (r < 3.2 && !focus) {
+            let r = self.node_px(u);
+            if !s.masks.is_node_visible(u)
+                || !self.is_drawn(u)
+                || !rect.contains(c)
+                || (r < 3.2 && !focus)
+            {
                 continue;
             }
             let font = FontId::proportional((r * 0.55).clamp(10.5, 14.0));
-            let g = p.layout_no_wrap(g.label(u).to_owned(), font, t.text);
+            let g = p.layout_no_wrap(self.label_of(g, u), font, t.text);
             let area = Rect::from_min_size(pos2(c.x - g.size().x / 2.0, c.y + r + 3.0), g.size());
             if boxes.iter().any(|b| b.intersects(area.expand(3.0))) {
                 continue;

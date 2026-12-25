@@ -11,6 +11,7 @@ pub mod combine;
 pub mod compare;
 pub mod datetime;
 pub mod demos;
+pub mod detect;
 pub mod edit;
 pub mod error;
 pub mod filter;

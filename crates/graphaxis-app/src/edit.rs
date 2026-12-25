@@ -230,7 +230,7 @@ impl App {
                 let made = match (&s.graph, s.selection.is_empty()) {
                     (Some(g), false) => {
                         let name = format!("{} · {}", s.name, l.t("selección", "selection"));
-                        clip::extract(g, &s.selection, &self.positions, &name)
+                        clip::extract(g, &s.selection, &s.positions(), &name)
                     }
                     _ => {
                         self.error(l.t("Selecciona algo primero", "Select something first"));

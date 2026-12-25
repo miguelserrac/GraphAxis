@@ -9,6 +9,7 @@ use graphaxis_algo::{
 };
 use graphaxis_core::{
     compare::{self, Comparison},
+    detect::GeoColumns,
     filter,
     io::Mapping,
     project::Source,
@@ -128,6 +129,10 @@ pub struct SharedGraphState {
     pub selected_edge: Option<u32>,
     pub focus: Focus,
     pub isolated: Option<Arc<Vec<u32>>>,
+    /// Columnas geográficas elegidas; las que falten se detectan.
+    pub geo: GeoColumns,
+    /// El lienzo muestra el mapa en lugar del grafo.
+    pub map_mode: bool,
     /// Origen y destino para caminos y flujo.
     pub terminals: (Option<u32>, Option<u32>),
     pub timeline: Option<Timeline>,
@@ -189,6 +194,8 @@ impl Default for SharedGraphState {
             selected_edge: None,
             focus: Focus::default(),
             isolated: None,
+            geo: GeoColumns::default(),
+            map_mode: false,
             terminals: (None, None),
             timeline: None,
             findings: Vec::new(),
@@ -256,6 +263,8 @@ impl SharedGraphState {
         self.selected_edge = None;
         self.focus = Focus::default();
         self.isolated = None;
+        self.geo = GeoColumns::default();
+        self.map_mode = false;
         self.terminals = (None, None);
         self.findings.clear();
         self.communities = None;
@@ -350,6 +359,12 @@ impl SharedGraphState {
     pub fn clear_compare(&mut self) {
         self.compare = None;
         self.version += 1;
+    }
+
+    /// Columnas geográficas en uso: las elegidas y, si faltan, las detectadas.
+    pub fn geo_columns(&self) -> GeoColumns {
+        let g = self.graph.as_ref();
+        g.map_or_else(Default::default, |g| self.geo.or_detected(&g.nodes))
     }
 
     pub fn has_drops(&self) -> bool {

@@ -3,6 +3,7 @@
 pub mod drawer;
 pub mod inspector;
 pub mod left;
+pub mod places;
 pub mod relations;
 pub mod status;
 pub mod top;

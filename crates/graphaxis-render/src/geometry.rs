@@ -101,10 +101,11 @@ impl EdgeShape {
     }
 
     /// Punta de flecha: vértice y sus dos bases. `None` si no cabe.
-    pub fn arrow(&self, target_radius: f32, size: f32) -> Option<[[f32; 2]; 3]> {
+    /// Con `always` se dibuja aunque el tramo sea corto, como al final de un arco.
+    pub fn arrow(&self, target_radius: f32, size: f32, always: bool) -> Option<[[f32; 2]; 3]> {
         let (tip, dir) = match *self {
             Self::Quad([a, c, b]) => {
-                if (b[0] - a[0]).hypot(b[1] - a[1]) < target_radius + size * 2.0 {
+                if !always && (b[0] - a[0]).hypot(b[1] - a[1]) < target_radius + size * 2.0 {
                     return None;
                 }
                 let d = [b[0] - c[0], b[1] - c[1]];
@@ -182,7 +183,7 @@ mod tests {
                 assert!((far(s.point(0.0)) - r - 1.5).abs() < 0.05);
                 assert!((far(s.point(1.0)) - r - 1.5).abs() < 0.05);
                 assert!(far(s.point(0.5)) > r + 8.0);
-                assert!(s.arrow(r, 6.0).is_some());
+                assert!(s.arrow(r, 6.0, false).is_some());
             }
         }
     }

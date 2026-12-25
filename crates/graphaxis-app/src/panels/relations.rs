@@ -557,6 +557,9 @@ impl App {
 
     /// Trazado en pantalla de un enlace que no está en la escena.
     pub fn link_paths(&self, rect: Rect, a: u32, b: u32) -> Vec<Vec<egui::Pos2>> {
+        if self.on_map() {
+            return self.arc_paths(rect, a, b);
+        }
         let (pa, pb) = (self.screen(rect, a), self.screen(rect, b));
         let r = |u: u32| self.node_px(u) + 1.5;
         let d = pb - pa;

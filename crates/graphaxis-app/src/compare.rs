@@ -115,12 +115,9 @@ impl App {
         };
         let places = g.places(&self.positions);
         let line = Stroke::new(1.3, t.muted);
-        let r = (6.0 * self.camera.zoom).clamp(3.0, 16.0);
+        let r = (6.0 * self.camera.node_zoom()).clamp(3.0, 16.0);
         let at = |e: End| match e {
-            End::Now(u) => {
-                let r = graphaxis_render::node_radius_px(self.radii[u as usize], self.camera.zoom);
-                (screen(self.positions[u as usize]), r + 1.5)
-            }
+            End::Now(u) => (screen(self.positions[u as usize]), self.node_px(u) + 1.5),
             End::Gone(i) => (screen(places[i]), r + 1.5),
         };
         let view = rect.expand(24.0);

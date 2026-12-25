@@ -258,6 +258,9 @@ pub struct Look {
     pub accent: [u8; 3],
 }
 
+/// Nodos y aristas visibles, de abajo arriba; cada arista con su número.
+type Parts = (Vec<NodeInstance>, Vec<(u32, EdgeInstance)>);
+
 /// Genera la escena visible.
 pub fn build(
     s: &SharedGraphState,
@@ -268,6 +271,25 @@ pub fn build(
     version: u64,
     look: Look,
 ) -> Scene {
+    let (nodes, edges) = parts(s, g, coloring, bends, look);
+    let mut scene = Scene {
+        version,
+        nodes,
+        radii: radii.clone(),
+        ..Default::default()
+    };
+    scene.set_edges(edges.into_iter().map(|x| x.1).collect());
+    scene
+}
+
+/// Contenido de la escena antes de situarlo en el lienzo.
+pub fn parts(
+    s: &SharedGraphState,
+    g: &Graph,
+    coloring: &Coloring,
+    bends: &[i8],
+    look: Look,
+) -> Parts {
     let Look { dark, accent } = look;
     let (n, m) = (g.node_count(), g.edge_count());
     let selected = BitSet::from_indices(n, s.selection.iter().copied());
@@ -333,10 +355,15 @@ pub fn build(
     nodes.append(&mut front);
 
     let t = &g.topo;
-    let (lo, hi) = t
-        .edge_weights
-        .iter()
-        .fold((f32::MAX, f32::MIN), |(a, b), &w| (a.min(w), b.max(w)));
+    let by = s.style.width_by.as_ref().and_then(|c| g.edges.data(c));
+    let weight = |e: usize| match by {
+        Some(c) => c.num(e as u32).unwrap_or(f64::NAN) as f32,
+        None => t.edge_weights[e],
+    };
+    // `min` y `max` pasan por alto lo que no es un número.
+    let (lo, hi) = (0..m)
+        .map(weight)
+        .fold((f32::MAX, f32::MIN), |(a, b), w| (a.min(w), b.max(w)));
     let span = (hi - lo).max(f32::MIN_POSITIVE);
     let directed = if t.directed { edge_flag::DIRECTED } else { 0 };
     let suggested = suggested_edges(g);
@@ -349,7 +376,7 @@ pub fn build(
         let i = e as usize;
         let (a, b) = (t.edge_sources[i], t.edge_targets[i]);
         let k = if hi > lo {
-            ((t.edge_weights[i] - lo) / span).sqrt()
+            ((weight(i) - lo) / span).max(0.0).sqrt()
         } else {
             0.2
         };
@@ -393,20 +420,13 @@ pub fn build(
         }
         let inst = EdgeInstance::new(a, b, pack_rgba(color, alpha), width, flags);
         if lit || dropped || mark.is_some() {
-            top.push(inst);
+            top.push((e, inst));
         } else {
-            edges.push(inst);
+            edges.push((e, inst));
         }
     }
     edges.append(&mut top);
-    let mut scene = Scene {
-        version,
-        nodes,
-        radii: radii.clone(),
-        ..Default::default()
-    };
-    scene.set_edges(edges);
-    scene
+    (nodes, edges)
 }
 
 #[cfg(test)]

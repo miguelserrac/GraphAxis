@@ -1,0 +1,16 @@
+[package]
+name = "graphaxis-geo"
+description = "GraphAxis: proyección, mapa base sin conexión, lugares y distancias"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+graphaxis-core.workspace = true
+earcut.workspace = true
+serde.workspace = true

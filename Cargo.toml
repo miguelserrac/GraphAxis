@@ -14,6 +14,7 @@ categories = ["visualization", "science", "mathematics"]
 
 [workspace.dependencies]
 graphaxis-core = { path = "crates/graphaxis-core" }
+graphaxis-geo = { path = "crates/graphaxis-geo" }
 graphaxis-layout = { path = "crates/graphaxis-layout" }
 graphaxis-algo = { path = "crates/graphaxis-algo" }
 graphaxis-render = { path = "crates/graphaxis-render" }
@@ -45,6 +46,7 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "macros", "time"] }
 ureq = { version = "3", default-features = false }
 png = "0.18"
+earcut = "0.4"
 rfd = "0.18"
 memory-stats = "1"
 pollster = "1"

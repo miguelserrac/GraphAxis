@@ -70,6 +70,8 @@ pub fn column(name: &str, l: Lang) -> String {
         "category" => ("Categoría", "Category"),
         "timestamp" => ("Fecha", "Timestamp"),
         column::NOTE => ("Nota", "Note"),
+        column::PRECISION => ("Precisión de la ubicación", "Location precision"),
+        column::DISTANCE => ("Distancia (km)", "Distance (km)"),
         column::LINK_ORIGIN => ("Origen del enlace", "Link origin"),
         _ => return name.to_owned(),
     };
@@ -124,6 +126,13 @@ pub fn demo(d: Demo, l: Lang) -> (&'static str, &'static str) {
             l.t(
                 "Red sintética para probar el rendimiento",
                 "Synthetic network for performance testing",
+            ),
+        ),
+        Demo::GeoSupply => (
+            l.t("Cadena de suministro geográfica", "Geographic supply chain"),
+            l.t(
+                "150 sedes en 40 países, con rutas, costes y capacidades",
+                "150 sites in 40 countries, with routes, costs and capacities",
             ),
         ),
     }

@@ -3,7 +3,7 @@
 use crate::{
     app::{App, Cmd},
     icons::Icon,
-    names, scene,
+    map, names, scene,
     theme::{self, Tokens},
     widgets::{menu_item, Btn, Kind},
 };
@@ -12,6 +12,7 @@ use egui::{
     StrokeKind, TextEdit, Ui,
 };
 use graphaxis_core::{BitSet, Edit, Graph};
+use graphaxis_geo::Precision;
 use graphaxis_mcp::SharedGraphState;
 use graphaxis_render::{geometry::EdgeShape, node_radius_px};
 
@@ -110,13 +111,21 @@ impl App {
 
     fn node_at(&mut self, w: [f32; 2]) -> Option<u32> {
         self.refresh_grid();
-        self.grid
-            .pick(&self.positions, &self.radii, w, self.camera.zoom, 4.0)
+        self.grid.pick(
+            &self.positions,
+            &self.radii,
+            w,
+            (self.camera.zoom, self.camera.node_zoom()),
+            4.0,
+        )
     }
 
     /// Arista visible más cercana al punto, a menos de 6 puntos.
     fn edge_at(&self, s: &SharedGraphState, g: &Graph, w: [f32; 2]) -> Option<u32> {
         let p = self.camera.to_screen(w);
+        if self.on_map() {
+            return self.arc_at(s, g, p);
+        }
         let mut best = (6.0f32, None);
         for e in 0..g.edge_count() as u32 {
             if !s.masks.is_edge_visible(&g.topo, e) {
@@ -207,6 +216,10 @@ impl App {
         if r.double_clicked() && self.editing.tool != Tool::Node && self.editing.aim.is_none() {
             let edge = s.graph.clone().and_then(|g| self.edge_at(s, &g, w));
             match (self.hover, edge) {
+                (Some(u), _) if self.group_size(u) > 1 => {
+                    let v = self.members(s, u);
+                    self.fly(s, &v);
+                }
                 (Some(u), _) => self.exec(s, Cmd::Go(u)),
                 (_, Some(_)) => self.exec(s, Cmd::Edit),
                 _ => self.start_naming(s, w, None),
@@ -258,6 +271,20 @@ impl App {
             }
         }
         self.select(s, self.hover, add);
+        if let Some(u) = self.hover.filter(|&u| self.group_size(u) > 1) {
+            // Un grupo se elige entero.
+            let all = self.members(s, u);
+            if s.selection.contains(&u) {
+                let new: Vec<u32> = all
+                    .into_iter()
+                    .filter(|v| !s.selection.contains(v))
+                    .collect();
+                s.selection.extend(new);
+            } else {
+                s.selection.retain(|v| !all.contains(v));
+            }
+            s.version += 1;
+        }
     }
 
     /// Selecciona una arista sin mover la cámara.
@@ -288,6 +315,8 @@ impl App {
         self.editing.drag = Some(match self.node_at(w) {
             _ if mods.shift => Drag::Area(origin),
             Some(u) if self.editing.tool == Tool::Edge => Drag::Link(u),
+            // Un grupo no es un sitio que se pueda corregir: primero hay que abrirlo.
+            Some(u) if self.group_size(u) > 1 => Drag::Pan,
             Some(u) => {
                 let nodes = if s.selection.contains(&u) {
                     s.selection.clone()
@@ -295,6 +324,11 @@ impl App {
                     vec![u]
                 };
                 // Mientras se arrastran, la física no los mueve pero sí reacciona.
+                if self.on_map() {
+                    let before = self.map_base(&nodes);
+                    self.editing.drag = Some(Drag::Nodes { before, grab: w });
+                    return;
+                }
                 if let Some(e) = &self.engine {
                     let mut held = s.pinned.clone();
                     nodes.iter().for_each(|&u| held.insert(u));
@@ -344,7 +378,12 @@ impl App {
                 if done {
                     self.refresh_grid();
                     let (lo, hi) = (self.world(rect, area.min), self.world(rect, area.max));
-                    let mut hit = self.grid.in_rect(&self.positions, lo, hi);
+                    let mut hit: Vec<u32> = self
+                        .grid
+                        .in_rect(&self.positions, lo, hi)
+                        .into_iter()
+                        .flat_map(|u| self.members(s, u))
+                        .collect();
                     if mods.command {
                         hit.extend(&s.selection);
                     }
@@ -359,9 +398,12 @@ impl App {
                 self.auto_fit = false;
                 let w = self.world(rect, p);
                 let d = [w[0] - grab[0], w[1] - grab[1]];
-                if let Some(e) = &self.engine {
-                    let to = |(u, at): &(u32, [f32; 2])| (*u, [at[0] + d[0], at[1] + d[1]]);
-                    e.place(before.iter().map(to).collect());
+                let to = |(u, at): &(u32, [f32; 2])| (*u, [at[0] + d[0], at[1] + d[1]]);
+                let moved: Vec<_> = before.iter().map(to).collect();
+                if self.on_map() {
+                    self.preview_move(s, moved);
+                } else if let Some(e) = &self.engine {
+                    e.place(moved);
                 }
                 ui.set_cursor_icon(CursorIcon::Grabbing);
                 ui.ctx().request_repaint();
@@ -374,7 +416,7 @@ impl App {
                 let from = self.screen(rect, *u);
                 match target {
                     Some(v) if v == *u => {
-                        let radius = node_radius_px(self.radii[v as usize], self.camera.zoom);
+                        let radius = self.node_px(v);
                         let big = radius * 0.9 + 6.0;
                         ui.painter().circle_stroke(from - vec2(0.0, big), big, line);
                     }
@@ -406,6 +448,10 @@ impl App {
     /// Termina un arrastre. Mover nodos es un solo paso del historial.
     fn release(&mut self, s: &mut SharedGraphState, drag: Drag) {
         if let Drag::Nodes { before, .. } = drag {
+            if self.on_map() {
+                self.drop_moved(s);
+                return;
+            }
             if let Some(e) = &self.engine {
                 e.set_pinned(s.pinned.clone());
             }
@@ -472,9 +518,15 @@ impl App {
             return;
         }
         let (at, from) = (n.at, n.from);
+        // En el mapa, el punto elegido son sus coordenadas.
+        let place = self.on_map().then(|| (s.graph.clone(), s.geo_columns()));
         let made = self.change(s, "Añadir nodo", "Add node", |e| {
             let id = e.unique_id(&name);
-            let u = e.add_node(&id, Some(at))?;
+            let u = e.add_node(&id, place.is_none().then_some(at))?;
+            if let Some((Some(g), cols)) = &place {
+                let spot = (u, map::coordinates(at), Precision::Manual);
+                graphaxis_geo::resolve::write(e, g, cols, &[spot])?;
+            }
             if let Some(f) = from {
                 e.add_edge(f, u, 1.0)?;
             }
@@ -1028,7 +1080,7 @@ impl App {
             self.error(self.t("Selecciona algo primero", "Select something first"));
             return;
         }
-        let clip = graphaxis_core::clip::Clip::capture(&g, &s.selection, &self.positions);
+        let clip = graphaxis_core::clip::Clip::capture(&g, &s.selection, &s.positions());
         self.paste_clip(s, &clip, None, ("Duplicar", "Duplicate"));
     }
 
@@ -1041,7 +1093,8 @@ impl App {
         (es, en): (&str, &str),
     ) {
         let step = 36.0 / self.camera.zoom.clamp(0.2, 4.0);
-        let offset = at.map_or([step, step], |p| {
+        // En el mapa, las copias conservan sus coordenadas.
+        let offset = at.filter(|_| !self.on_map()).map_or([step, step], |p| {
             let c = clip.center();
             [p[0] - c[0], p[1] - c[1]]
         });
@@ -1056,7 +1109,7 @@ impl App {
     pub fn copy_selection(&mut self, s: &SharedGraphState) {
         let l = self.lang();
         if let (Some(g), false) = (&s.graph, s.selection.is_empty()) {
-            let clip = graphaxis_core::clip::Clip::capture(g, &s.selection, &self.positions);
+            let clip = graphaxis_core::clip::Clip::capture(g, &s.selection, &s.positions());
             self.ctx.copy_text(clip.to_text());
             let n = clip.len();
             self.notify(format!(
@@ -1103,7 +1156,10 @@ impl App {
 
     /// Punto libre a la derecha del dibujo, para añadir figuras sin pisarlo.
     pub fn free_spot(&self, radius: f32) -> [f32; 2] {
-        match graphaxis_render::camera::bounds(self.positions.iter().copied()) {
+        let own = self.engine.as_ref().filter(|_| self.on_map());
+        let graph = own.map(|e| e.frames.snapshot());
+        let all = graph.as_deref().unwrap_or(&self.positions);
+        match graphaxis_render::camera::bounds(all.iter().copied()) {
             Some((lo, hi)) => [hi[0] + radius + 80.0, (lo[1] + hi[1]) / 2.0],
             None => [0.0, 0.0],
         }

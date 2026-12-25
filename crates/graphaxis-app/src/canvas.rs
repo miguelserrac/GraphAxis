@@ -71,6 +71,7 @@ impl App {
                 scene: self.scene.clone(),
                 positions: self.positions.clone(),
                 position_version: self.position_version,
+                map: self.base_map(),
                 params: self.frame_params(s, size, ppp),
             },
         ));
@@ -82,10 +83,13 @@ impl App {
         self.paint_ghosts(&ui.painter().with_clip_rect(rect), rect, &Tokens::of(ui));
         self.paint_suggestions(&ui.painter().with_clip_rect(rect), s, rect, &Tokens::of(ui));
         self.interact(ui, s, rect);
+        self.paint_map(&ui.painter().with_clip_rect(rect), rect, &Tokens::of(ui));
         self.labels(ui, s, rect);
         self.show_legend(ui, s, rect);
         self.hud(ui, s, rect);
         self.toolbar(ui, s, rect);
+        self.mode_switch(ui, s, rect);
+        self.tray(ui, s, rect);
         self.empty_hint(ui, s, rect);
         self.naming_field(ui, s, rect);
         self.notices(ui, s, rect);
@@ -98,7 +102,15 @@ impl App {
 
     /// Radio de un nodo en puntos de pantalla.
     pub fn node_px(&self, u: u32) -> f32 {
-        node_radius_px(self.radii[u as usize], self.camera.zoom)
+        node_radius_px(self.radii[u as usize], self.camera.node_zoom())
+    }
+
+    /// Etiqueta de un nodo; en un grupo, también cuántos más hay.
+    pub fn label_of(&self, g: &graphaxis_core::Graph, u: u32) -> String {
+        match self.group_size(u) {
+            1 => g.label(u).to_owned(),
+            n => format!("{} +{}", g.label(u), n - 1),
+        }
     }
 
     /// Etiquetas de los nodos relevantes, sin solaparse entre sí.
@@ -119,7 +131,7 @@ impl App {
             if !view.contains(c) {
                 return false;
             }
-            let radius = node_radius_px(self.radii[u as usize], self.camera.zoom);
+            let radius = self.node_px(u);
             let size = if strong {
                 12.5
             } else {
@@ -131,7 +143,7 @@ impl App {
                 FontId::proportional(size)
             };
             let fg = t.text;
-            let galley = elide(ui, g.label(u), font, fg, 170.0);
+            let galley = elide(ui, &self.label_of(g, u), font, fg, 170.0);
             // El nombre de lo seleccionado se aparta del halo.
             let gap = if strong { 8.0 } else { 3.0 };
             let at = pos2(c.x - galley.size().x / 2.0, c.y + radius + gap);
@@ -160,7 +172,7 @@ impl App {
             }
         }
         if let Some(u) = self.hover {
-            let r = node_radius_px(self.radii[u as usize], self.camera.zoom);
+            let r = self.node_px(u);
             p.circle_stroke(self.screen(rect, u), r + 2.5, Stroke::new(1.5, t.text));
         }
         if !s.style.show_labels || !s.focus.is_empty() {
@@ -174,13 +186,13 @@ impl App {
             if placed >= budget || tried > budget * 8 {
                 break;
             }
-            if !s.masks.is_node_visible(u) || forced.contains(&u) {
+            if !s.masks.is_node_visible(u) || forced.contains(&u) || !self.is_drawn(u) {
                 continue;
             }
             if !rect.contains(self.screen(rect, u)) {
                 continue;
             }
-            if node_radius_px(self.radii[u as usize], self.camera.zoom) < 3.2 {
+            if self.node_px(u) < 3.2 {
                 // El ranking va de mayor a menor: ninguno posterior será legible.
                 break;
             }
@@ -349,7 +361,9 @@ impl App {
         at: Pos2,
         l: graphaxis_core::view::Lang,
     ) {
-        let area = Rect::from_center_size(at, vec2(214.0, 36.0));
+        // En el mapa no hay física que pausar.
+        let map = self.on_map();
+        let area = Rect::from_center_size(at, vec2(if map { 192.0 } else { 214.0 }, 36.0));
         let running = self.engine.as_ref().is_some_and(|e| e.status.running());
         Self::floating(ui, area, "hud", |ui| {
             let (icon, hint) = if running {
@@ -363,15 +377,17 @@ impl App {
                     l.t("Reanudar física (Espacio)", "Resume physics (Space)"),
                 )
             };
-            if Btn::icon(icon)
-                .active(running)
-                .hint(hint)
-                .show(ui)
-                .clicked()
-            {
-                self.exec(s, Cmd::TogglePhysics);
+            if !map {
+                if Btn::icon(icon)
+                    .active(running)
+                    .hint(hint)
+                    .show(ui)
+                    .clicked()
+                {
+                    self.exec(s, Cmd::TogglePhysics);
+                }
+                ui.separator();
             }
-            ui.separator();
             let z = format!("{:.0} %", self.camera.zoom * 100.0);
             if Btn::new(&z)
                 .kind(Kind::Ghost)

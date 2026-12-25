@@ -22,6 +22,8 @@ pub mod edge_flag {
     pub const FOCUS: u32 = 2048;
     /// Arista de un nodo a sí mismo; se marca además como curva.
     pub const LOOP: u32 = 4096;
+    /// Último tramo de un arco del mapa: lleva la flecha aunque sea corto.
+    pub const ARC: u32 = 8192;
 
     /// Separación de una arista paralela, en `-15..=15`. En los bucles es su
     /// número de orden.
@@ -118,6 +120,10 @@ pub struct Theme {
     pub border: [f32; 4],
     pub accent: [f32; 4],
     pub alert: [f32; 4],
+    /// Mapa base: tierra, costa y fronteras.
+    pub land: [f32; 4],
+    pub coast: [f32; 4],
+    pub boundary: [f32; 4],
 }
 
 pub const fn rgb(c: [u8; 3], a: f32) -> [f32; 4] {
@@ -144,6 +150,9 @@ impl Theme {
         border: rgb([0x0B, 0x0D, 0x10], 0.7),
         accent: rgb([0xE6, 0xEA, 0xF0], 1.0),
         alert: rgb([0xC8, 0x5A, 0x56], 1.0),
+        land: rgb([0x1A, 0x1F, 0x26], 1.0),
+        coast: rgb([0x46, 0x51, 0x5E], 1.0),
+        boundary: rgb([0x2F, 0x38, 0x43], 1.0),
     };
     pub const LIGHT: Self = Self {
         background: rgb([0xF3, 0xF5, 0xF7], 1.0),
@@ -151,5 +160,8 @@ impl Theme {
         border: rgb([0xFF, 0xFF, 0xFF], 0.85),
         accent: rgb([0x14, 0x19, 0x20], 1.0),
         alert: rgb([0xB0, 0x4A, 0x48], 1.0),
+        land: rgb([0xE3, 0xE8, 0xED], 1.0),
+        coast: rgb([0x9A, 0xA7, 0xB5], 1.0),
+        boundary: rgb([0xC2, 0xCB, 0xD5], 1.0),
     };
 }

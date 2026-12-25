@@ -128,6 +128,8 @@ fn project(g: &Graph, data: Option<Snapshot>, source: Source) -> Project {
         findings: vec![],
         pinned: vec![1],
         stale: Default::default(),
+        geo: Default::default(),
+        map_mode: false,
         relations: Default::default(),
     }
 }

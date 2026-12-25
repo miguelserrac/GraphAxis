@@ -2,6 +2,7 @@
 
 use egui::epaint::{ClippedShape, Shape, TextShape};
 use egui::{Color32, Rect, Stroke};
+use graphaxis_geo::MapMesh;
 use graphaxis_render::{
     edge_flag,
     geometry::{arrow_size, edge_half_width, EdgeShape},
@@ -54,16 +55,95 @@ fn escape(s: &str) -> String {
     out
 }
 
+/// Tierra, fronteras y costas de lo que cae dentro de la vista.
+fn base_map(s: &mut String, m: &MapMesh, p: &FrameParams, [w, h]: [f32; 2]) {
+    let at = |q: &[f32; 2]| {
+        let c = p.camera.to_screen(*q);
+        [c[0] + w / 2.0, c[1] + h / 2.0]
+    };
+    let inside = |v: &[[f32; 2]]| {
+        let lo = v
+            .iter()
+            .fold([f32::MAX; 2], |a, q| [a[0].min(q[0]), a[1].min(q[1])]);
+        let hi = v
+            .iter()
+            .fold([f32::MIN; 2], |a, q| [a[0].max(q[0]), a[1].max(q[1])]);
+        hi[0] >= 0.0 && hi[1] >= 0.0 && lo[0] <= w && lo[1] <= h
+    };
+    let path = |s: &mut String, points: &[[f32; 2]], close: bool| {
+        let v: Vec<[f32; 2]> = points.iter().map(at).collect();
+        if !inside(&v) {
+            return;
+        }
+        let mut last = [f32::NAN; 2];
+        for (i, q) in v.iter().enumerate() {
+            // Los puntos que caen en el mismo píxel no aportan nada.
+            if i > 0 && i + 1 < v.len() && (q[0] - last[0]).hypot(q[1] - last[1]) < 0.4 {
+                continue;
+            }
+            let _ = write!(
+                s,
+                "{}{} {}",
+                if i == 0 { 'M' } else { 'L' },
+                n(q[0]),
+                n(q[1])
+            );
+            last = *q;
+        }
+        if close {
+            s.push('Z');
+        }
+    };
+    let _ = write!(
+        s,
+        "<g stroke-linejoin=\"round\">\n<path fill=\"{}\" fill-rule=\"evenodd\" d=\"",
+        unit(p.theme.land)
+    );
+    for r in &m.rings {
+        path(s, &m.vertices[r.start as usize..r.end as usize], true);
+    }
+    let _ = write!(
+        s,
+        "\"/>\n<path fill=\"none\" stroke=\"{}\" d=\"",
+        unit(p.theme.boundary)
+    );
+    for l in &m.lines {
+        path(s, l, false);
+    }
+    let _ = write!(
+        s,
+        "\"/>\n<path fill=\"none\" stroke=\"{}\" d=\"",
+        unit(p.theme.coast)
+    );
+    // Los segmentos de costa seguidos forman una sola línea.
+    let mut line: Vec<[f32; 2]> = Vec::new();
+    for &[ax, ay, bx, by] in &m.coast {
+        if line.last() != Some(&[ax, ay]) {
+            if !line.is_empty() {
+                path(s, &line, false);
+            }
+            line = vec![[ax, ay]];
+        }
+        line.push([bx, by]);
+    }
+    if !line.is_empty() {
+        path(s, &line, false);
+    }
+    s.push_str("\"/>\n</g>\n");
+}
+
 /// Documento con la escena y, encima, las etiquetas y la leyenda ya maquetadas.
 pub fn document(
     title: &str,
     scene: &Scene,
     positions: &[[f32; 2]],
+    map: Option<&MapMesh>,
     p: &FrameParams,
     overlay: &[ClippedShape],
 ) -> String {
     let [w, h] = p.viewport.map(|v| v / p.pixels_per_point);
-    let zoom = p.camera.zoom;
+    // Escala de nodos y grosores.
+    let zoom = p.camera.node_zoom();
     let at = |u: u32| {
         let c = p.camera.to_screen(positions[u as usize]);
         [c[0] + w / 2.0, c[1] + h / 2.0]
@@ -90,6 +170,9 @@ pub fn document(
         b = bg,
     );
 
+    if let Some(m) = map {
+        base_map(&mut s, m, p, [w, h]);
+    }
     let mut arrows = String::new();
     s.push_str("<g fill=\"none\" stroke-linecap=\"butt\">\n");
     for e in &scene.edges {
@@ -148,8 +231,9 @@ pub fn document(
             s.push_str(" stroke-dasharray=\"5.4 3.6\"");
         }
         s.push_str("/>\n");
+        let arc = e.width_flags & edge_flag::ARC != 0;
         if p.arrows && e.width_flags & edge_flag::DIRECTED != 0 {
-            if let Some([t, a, b]) = shape.arrow(rb + 1.5, arrow_size(half)) {
+            if let Some([t, a, b]) = shape.arrow(rb + 1.5, arrow_size(half), arc) {
                 let o = alpha
                     * if lit {
                         1.0
@@ -387,7 +471,7 @@ mod tests {
             arrows: true,
             theme: Theme::new(true, [255; 3]),
         };
-        document("a < b & \"c\"\u{1}", &scene, positions, &p, &[])
+        document("a < b & \"c\"\u{1}", &scene, positions, None, &p, &[])
     }
 
     fn check(xml: &str) {
@@ -425,6 +509,26 @@ mod tests {
         // Muy ampliado, casi todos los nodos caen fuera.
         let near = export(&s, &pos, 40.0);
         assert!(near.matches("<circle").count() < n / 10);
+    }
+
+    #[test]
+    fn the_map_goes_under_the_edges() {
+        let map = MapMesh::load(graphaxis_geo::Detail::Coarse);
+        let p = FrameParams {
+            camera: Camera::new([0.0; 2], 0.1, true),
+            viewport: [500.0, 400.0],
+            pixels_per_point: 1.0,
+            edge_alpha: 0.5,
+            arrows: true,
+            theme: Theme::LIGHT,
+        };
+        let s = document("mapa", &Scene::default(), &[], Some(&map), &p, &[]);
+        let land = s.find("evenodd").expect("tierra");
+        assert!(land < s.find("url(#glow)").unwrap_or(s.len()));
+        let closed = s.matches('Z').count();
+        assert!(closed > 100, "{closed} contornos de {}", map.rings.len());
+        assert!(!s.contains("NaN") && !s.contains("inf"));
+        assert!(s.len() < 1_500_000, "{}", s.len());
     }
 
     #[test]

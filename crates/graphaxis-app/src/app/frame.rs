@@ -66,6 +66,7 @@ impl App {
         }
         self.next_recalc(s);
         self.autosave(s);
+        self.sync_map(s);
         self.read_positions();
         self.sync_derived(s);
         if self.auto_fit && self.position_moving() {
@@ -73,6 +74,10 @@ impl App {
         }
         if self.camera.animate(dt) {
             ctx.request_repaint();
+        }
+        if self.on_map() {
+            // Un cambio de zoom puede agrupar o desplegar nodos.
+            self.sync_derived(s);
         }
         self.notices.retain(|n| n.at.elapsed() < NOTICE);
         if !self.running.is_empty() || !self.notices.is_empty() {
@@ -120,6 +125,7 @@ impl App {
     /// de un fotograma.
     pub fn refresh(&mut self, s: &mut SharedGraphState) {
         self.sync_graph(s);
+        self.sync_map(s);
         self.sync_derived(s);
     }
 
@@ -162,22 +168,27 @@ impl App {
                 e.set_topology(g.topo.clone(), &p, s.force, s.pinned.clone());
                 s.frames = Some(e.frames.clone());
             }
-            self.positions = p;
-            self.position_version += 1;
+            if !self.on_map() {
+                self.positions = p;
+                self.position_version += 1;
+            }
             self.seen_frame = usize::MAX;
         }
     }
 
     pub fn position_moving(&self) -> bool {
-        self.engine
-            .as_ref()
-            .is_some_and(|e| e.status.running() || e.status.animating())
+        !self.on_map()
+            && self
+                .engine
+                .as_ref()
+                .is_some_and(|e| e.status.running() || e.status.animating())
     }
 
     pub(super) fn read_positions(&mut self) {
         let Some(e) = &self.engine else { return };
         let g = e.frames.generation();
-        if g == self.seen_frame {
+        // En el mapa, el motor guarda las posiciones del grafo hasta volver.
+        if g == self.seen_frame || self.on_map() {
             return;
         }
         // Reutiliza el buffer anterior cuando el renderer ya lo ha soltado.
@@ -196,7 +207,12 @@ impl App {
 
     /// Propaga a layout, simulación y escena los cambios del estado.
     pub(super) fn sync_derived(&mut self, s: &mut SharedGraphState) {
-        let key = (s.version, self.settings.dark, self.accent());
+        let key = (
+            Some(s.version),
+            self.settings.dark,
+            self.accent(),
+            self.map_key(),
+        );
         if self.scene_key == key {
             return;
         }
@@ -279,6 +295,17 @@ impl App {
         }
         if let Some(m) = &self.mapped {
             let version = self.scene.version + 1;
+            let look = scene::Look {
+                dark: self.settings.dark,
+                accent: self.accent(),
+            };
+            if self.map.is_some() {
+                let (nodes, edges) = scene::parts(s, &g, &m.coloring, &self.bends, look);
+                if let Some(x) = self.map_scene(&g, &nodes, &edges, version) {
+                    self.scene = Arc::new(x);
+                }
+                return;
+            }
             self.scene = Arc::new(scene::build(
                 s,
                 &g,
@@ -286,10 +313,7 @@ impl App {
                 &self.radii,
                 &self.bends,
                 version,
-                scene::Look {
-                    dark: self.settings.dark,
-                    accent: self.accent(),
-                },
+                look,
             ));
         }
     }

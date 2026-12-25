@@ -92,6 +92,7 @@ impl App {
                 self.auto_fit = true;
                 self.fit(s);
             }
+            Cmd::TogglePhysics if self.on_map() => {}
             Cmd::TogglePhysics => {
                 if let Some(e) = &self.engine {
                     if e.status.running() {
@@ -123,6 +124,25 @@ impl App {
                 self.fit(s);
             }
             Cmd::Layout(k) => self.apply_layout(s, k),
+            Cmd::Map(on) => {
+                s.map_mode = on;
+                s.dirty = true;
+                self.editing.forget();
+                self.refresh(s);
+            }
+            Cmd::Resolve => self.resolve_places(s),
+            Cmd::Locate(spots) => self.locate_nodes(s, &spots),
+            Cmd::Distances => match s.measure_distances() {
+                Ok(n) => {
+                    self.refresh(s);
+                    self.notify_undo(format!(
+                        "{}: {}",
+                        self.t("Distancia en km", "Distance in km"),
+                        names::edges(n, self.lang())
+                    ));
+                }
+                Err(e) => self.error(e.text(self.lang())),
+            },
             Cmd::Run(j) => self.run(s, j),
             Cmd::Ego(d) => self.ego(s, d),
             Cmd::ShowAll => self.isolate(s, None),
@@ -152,6 +172,9 @@ impl App {
                 self.select(s, Some(u), false);
                 self.settings.inspector_open = true;
                 self.fly(s, &[u]);
+                if self.on_map() && self.place_of(u).is_none() {
+                    self.notify(self.t("Ese nodo no tiene ubicación", "That node has no location"));
+                }
             }
             Cmd::SetSource => s.terminals.0 = s.selection.first().copied().or(s.terminals.0),
             Cmd::SetTarget => s.terminals.1 = s.selection.first().copied().or(s.terminals.1),
@@ -204,6 +227,7 @@ impl App {
             (Modifiers::NONE, Key::Backspace, Cmd::Delete),
             (Modifiers::NONE, Key::Space, Cmd::TogglePhysics),
             (Modifiers::NONE, Key::F, Cmd::Fit),
+            (Modifiers::NONE, Key::M, Cmd::Map(!s.map_mode)),
             (Modifiers::NONE, Key::Escape, Cmd::Escape),
         ];
         for (m, k, cmd) in plain {

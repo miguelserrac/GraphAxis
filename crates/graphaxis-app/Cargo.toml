@@ -16,6 +16,8 @@ path = "src/main.rs"
 
 [dependencies]
 graphaxis-core.workspace = true
+graphaxis-geo.workspace = true
+rayon.workspace = true
 graphaxis-layout.workspace = true
 graphaxis-algo.workspace = true
 graphaxis-render.workspace = true

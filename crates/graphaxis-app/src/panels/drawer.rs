@@ -42,6 +42,8 @@ pub enum Tab {
     Links,
     /// Posibles duplicados.
     Duplicates,
+    /// Nodos sin ubicación.
+    Places,
     /// Comparación con otro grafo.
     Changes,
     Log,
@@ -398,9 +400,11 @@ impl App {
             ),
         ];
         let (links, pairs) = (s.relations.links.len(), s.relations.duplicates.len());
+        let lost = self.map.as_ref().map_or(0, |m| m.missing.len());
         let extra = [
             (Tab::Links, l.t("Sugerencias", "Suggestions"), links),
             (Tab::Duplicates, l.t("Duplicados", "Duplicates"), pairs),
+            (Tab::Places, l.t("Ubicaciones", "Locations"), lost),
         ];
         let mut at = 3;
         for (tab, name, k) in extra {
@@ -470,6 +474,9 @@ impl App {
                             }
                         } else if self.table.tab == Tab::Links && room > 330.0 {
                             self.link_buttons(ui, s);
+                        } else if self.table.tab == Tab::Places && room > 330.0 && s.graph.is_some()
+                        {
+                            self.place_buttons(ui, s);
                         } else if self.table.tab == Tab::Changes && room > 330.0 {
                             self.change_buttons(ui);
                         } else if self.table.tab == Tab::Log
@@ -504,6 +511,7 @@ impl App {
             Tab::Findings => self.finding_table(ui, s, &g),
             Tab::Links => self.link_table(ui, s, &g),
             Tab::Duplicates => self.duplicate_table(ui, s, &g),
+            Tab::Places => self.place_table(ui, s, &g),
             Tab::Changes => self.change_table(ui, s, &g),
             Tab::Log => self.log_table(ui, s),
         }

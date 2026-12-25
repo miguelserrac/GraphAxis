@@ -13,6 +13,11 @@ struct Globals {
     alert: vec4<f32>,
     background: vec4<f32>,
     grid: vec4<f32>,
+    land: vec4<f32>,
+    coast: vec4<f32>,
+    boundary: vec4<f32>,
+    // Píxeles físicos por unidad de radio. Solo en el mapa difiere de `scale`.
+    node_scale: f32,
 }
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -24,6 +29,7 @@ const EDGE_DASHED: u32 = 512u;
 const EDGE_DIRECTED: u32 = 1024u;
 const EDGE_FOCUS: u32 = 2048u;
 const EDGE_LOOP: u32 = 4096u;
+const EDGE_ARC: u32 = 8192u;
 // Tramos de una arista curva.
 const CURVE_STEPS: f32 = 24.0;
 
@@ -43,7 +49,7 @@ fn to_clip(px: vec2<f32>) -> vec4<f32> {
 }
 
 fn radius_px(id: u32) -> f32 {
-    return clamp(radii[id] * g.scale, 1.1 * g.ppp, 64.0 * g.ppp);
+    return clamp(radii[id] * g.node_scale, 1.1 * g.ppp, 64.0 * g.ppp);
 }
 
 // Color premultiplicado, convertido a lineal si el destino es sRGB.
@@ -81,6 +87,57 @@ fn fs_background(in: BgOut) -> @location(0) vec4<f32> {
     let cell = (fract(world_px / step_px + 0.5) - 0.5) * step_px;
     let dot = 1.0 - smoothstep(0.5 * g.ppp, 1.1 * g.ppp, length(cell));
     return emit(mix(g.background.rgb, g.grid.rgb, dot * g.grid.a), 1.0);
+}
+
+// ---- Mapa base ----------------------------------------------------------------
+
+@vertex
+fn vs_land(@location(0) p: vec2<f32>) -> @builtin(position) vec4<f32> {
+    return to_clip(to_px(p));
+}
+
+@fragment
+fn fs_land() -> @location(0) vec4<f32> {
+    return emit(g.land.rgb, 1.0);
+}
+
+struct LineOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) side: f32,
+    @location(1) @interpolate(flat) color: vec4<f32>,
+}
+
+fn map_line(s: vec4<f32>, vi: u32, color: vec4<f32>) -> LineOut {
+    let a = to_px(s.xy);
+    let b = to_px(s.zw);
+    let d = (b - a) / max(distance(a, b), 1e-3);
+    // Medio punto de grosor y un píxel de suavizado. El tramo se alarga un poco
+    // para que no se vean las juntas.
+    let reach = 0.5 * g.ppp + 1.0;
+    let side = f32(vi & 1u) * 2.0 - 1.0;
+    let end = select(a - d * 0.4, b + d * 0.4, vi > 1u);
+    var o: LineOut;
+    o.pos = to_clip(end + vec2<f32>(-d.y, d.x) * side * reach);
+    o.side = side * reach;
+    o.color = color;
+    return o;
+}
+
+@vertex
+fn vs_coast(@location(0) s: vec4<f32>, @builtin(vertex_index) vi: u32) -> LineOut {
+    return map_line(s, vi, g.coast);
+}
+
+@vertex
+fn vs_boundary(@location(0) s: vec4<f32>, @builtin(vertex_index) vi: u32) -> LineOut {
+    return map_line(s, vi, g.boundary);
+}
+
+@fragment
+fn fs_line(in: LineOut) -> @location(0) vec4<f32> {
+    let half = 0.5 * g.ppp;
+    let a = 1.0 - smoothstep(half - 0.5, half + 0.5, abs(in.side));
+    return emit(in.color.rgb, in.color.a * a);
 }
 
 // ---- Aristas ---------------------------------------------------------------
@@ -124,7 +181,7 @@ fn control(a: vec2<f32>, b: vec2<f32>, style: u32) -> vec2<f32> {
 }
 
 fn half_width(style: u32) -> f32 {
-    return f32(style & 255u) / 32.0 * g.ppp * clamp(sqrt(g.scale / g.ppp), 0.55, 2.2);
+    return f32(style & 255u) / 32.0 * g.ppp * clamp(sqrt(g.node_scale / g.ppp), 0.55, 2.2);
 }
 
 @vertex
@@ -200,7 +257,8 @@ fn vs_arrow(e: EdgeIn, @builtin(vertex_index) vi: u32) -> EdgeOut {
     let rb = radius_px(e.dst) + 1.5 * g.ppp;
     let size = clamp(half_width(e.style) * 4.0 + 3.0 * g.ppp, 4.0 * g.ppp, 13.0 * g.ppp);
     let is_loop = (e.style & EDGE_LOOP) != 0u;
-    if (e.style & EDGE_DIRECTED) == 0u || (!is_loop && distance(a, b) < rb + size * 2.0) {
+    let short = !is_loop && (e.style & EDGE_ARC) == 0u && distance(a, b) < rb + size * 2.0;
+    if (e.style & EDGE_DIRECTED) == 0u || short {
         return o;
     }
     var dir: vec2<f32>;
@@ -211,7 +269,7 @@ fn vs_arrow(e: EdgeIn, @builtin(vertex_index) vi: u32) -> EdgeOut {
         tip = s.xy + s.z * vec2<f32>(sin(end), cos(end));
         dir = vec2<f32>(cos(end - 0.25), -sin(end - 0.25));
     } else {
-        dir = normalize(b - c);
+        dir = (b - c) / max(distance(b, c), 1e-3);
         tip = b - dir * rb;
     }
     let n = vec2<f32>(-dir.y, dir.x);

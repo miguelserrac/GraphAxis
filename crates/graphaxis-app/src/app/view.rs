@@ -28,16 +28,28 @@ impl App {
 
     pub fn fly(&mut self, s: &SharedGraphState, nodes: &[u32]) {
         self.auto_fit = false;
-        let p = nodes
-            .iter()
-            .filter_map(|&u| self.positions.get(u as usize).copied());
+        let p = nodes.iter().filter_map(|&u| self.place_of(u));
         if let Some(b) = camera::bounds(p) {
-            let max = if nodes.len() == 1 { 2.4 } else { 4.0 };
+            let same = b.0 == b.1;
+            let max = match (self.on_map(), nodes.len() == 1) {
+                (true, true) => 8.0,
+                // Lo justo para que se desplieguen los que coinciden.
+                (true, _) if same => 24.0,
+                (true, _) => 400.0,
+                (_, true) => 2.4,
+                _ => 4.0,
+            };
             self.frame_bounds(s, b, 0.86, max);
         }
     }
 
     pub fn fit(&mut self, s: &SharedGraphState) {
+        if self.on_map() {
+            let n = s.graph.as_ref().map_or(0, Graph::node_count) as u32;
+            let b = self.map_bounds((0..n).filter(|&u| s.masks.is_node_visible(u)));
+            self.frame_bounds(s, b, 0.92, 8.0);
+            return;
+        }
         let p = self
             .positions
             .iter()
@@ -157,6 +169,11 @@ impl App {
     pub fn apply_layout(&mut self, s: &mut SharedGraphState, kind: LayoutKind) {
         s.layout = kind;
         s.dirty = true;
+        if s.map_mode {
+            // Una disposición solo tiene sentido sobre el grafo.
+            s.map_mode = false;
+            self.sync_map(s);
+        }
         let (Some(g), Some(engine)) = (&s.graph, &self.engine) else {
             return;
         };

@@ -1,6 +1,7 @@
 //! Órdenes, eventos y parámetros que comparten los paneles.
 
 use super::*;
+use graphaxis_geo::{LatLon, MapMesh, Precision};
 
 /// Orden ejecutable desde menús, atajos o la paleta.
 #[derive(Clone, Debug)]
@@ -44,6 +45,14 @@ pub enum Cmd {
     Go(u32),
     SetSource,
     SetTarget,
+    /// Cambia entre el grafo y el mapa.
+    Map(bool),
+    /// Busca las coordenadas de los nodos por su ciudad y su país.
+    Resolve,
+    /// Escribe unas coordenadas elegidas a mano.
+    Locate(Vec<(u32, LatLon, Precision)>),
+    /// Mide la longitud de cada arista.
+    Distances,
     // Edición del grafo.
     Tool(Tool),
     Quick,
@@ -127,6 +136,8 @@ pub enum Event {
     Saved(PathBuf, u64),
     Exported(PathBuf),
     LayoutReady(u64, Vec<[f32; 2]>),
+    /// Mapa base detallado.
+    MapReady(Arc<MapMesh>),
     Job(&'static str, Job, Result<Box<JobOutput>, AlgoError>),
     /// Operación fallida; la clave libera el trabajo asociado.
     Failed(&'static str, String),
@@ -172,6 +183,7 @@ pub struct Forms {
     pub radial_metric: String,
     pub bookmark: String,
     pub links: RelationForms,
+    pub places: PlaceForms,
 }
 
 impl Forms {
@@ -198,6 +210,7 @@ impl Default for Forms {
             radial_metric: metric::DEGREE.into(),
             bookmark: String::new(),
             links: RelationForms::default(),
+            places: PlaceForms::default(),
         }
     }
 }

@@ -3,6 +3,7 @@
 use crate::{
     bitset::BitSet,
     columns::{ColumnData, TextColumn, NULL_CODE, NULL_INT},
+    detect::GeoColumns,
     error::{Error, Result},
     graph::{Graph, GraphBuilder},
     io::{self, Imported, Mapping},
@@ -255,6 +256,12 @@ pub struct Project {
     /// Enlaces sugeridos y posibles duplicados.
     #[serde(default, skip_serializing_if = "Relations::is_empty")]
     pub relations: Relations,
+    /// Columnas con la posición geográfica de los nodos.
+    #[serde(default, skip_serializing_if = "GeoColumns::is_empty")]
+    pub geo: GeoColumns,
+    /// Se guardó viendo el mapa.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub map_mode: bool,
 }
 
 /// Resultado de abrir un proyecto.

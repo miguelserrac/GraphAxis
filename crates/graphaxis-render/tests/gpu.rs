@@ -1,5 +1,6 @@
 //! Render real en GPU (o en un adaptador por software). Se omite sin adaptador.
 
+use graphaxis_geo::{project, Detail, LatLon, MapMesh};
 use graphaxis_render::{
     edge_flag, geometry::EdgeShape, node_flag, offscreen, pipeline::FrameParams, scene::pack_rgba,
     Camera, EdgeInstance, NodeInstance, Scene, Theme,
@@ -63,7 +64,7 @@ fn draws_nodes_edges_and_flags() {
         theme: Theme::DARK,
     };
     let pos = [[-120.0, 0.0], [120.0, 0.0], [-120.0, 110.0]];
-    let img = offscreen::render(&device, &queue, &scene, &pos, &params).unwrap();
+    let img = offscreen::render(&device, &queue, &scene, &pos, None, &params).unwrap();
     assert_eq!((img.width, img.height), (400, 300));
     let px = |x: i32, y: i32| {
         let i = (((y + 150) * 400 + x + 200) * 4) as usize;
@@ -141,7 +142,7 @@ fn loops_and_parallels_match_the_cpu_geometry() {
         arrows: false,
         theme: Theme::DARK,
     };
-    let img = offscreen::render(&device, &queue, &scene, &pos, &params).unwrap();
+    let img = offscreen::render(&device, &queue, &scene, &pos, None, &params).unwrap();
     let px = |x: f32, y: f32| {
         let i = (((y + 150.0) as usize) * 400 + (x + 200.0) as usize) * 4;
         img.rgba[i]
@@ -157,4 +158,46 @@ fn loops_and_parallels_match_the_cpu_geometry() {
     }
     // El nodo fijado lleva un punto central del color del acento.
     assert!(px(-120.0, 60.0) > 200 && px(-110.0, 60.0) < 120);
+}
+
+#[test]
+fn the_map_is_drawn_under_the_graph() {
+    let Some((device, queue)) = device() else {
+        eprintln!("sin adaptador GPU: prueba omitida");
+        return;
+    };
+    let map = Arc::new(MapMesh::load(Detail::Coarse));
+    let spot = |lat, lon| project(LatLon { lat, lon });
+    let scene = Scene {
+        version: 1,
+        radii: Arc::new(vec![6.0]),
+        nodes: vec![NodeInstance {
+            id: 0,
+            color: pack_rgba([255, 0, 0], 255),
+            flags: 0,
+        }],
+        ..Default::default()
+    };
+    let camera = Camera::new([0.0, 0.0], 0.3, true);
+    let params = FrameParams {
+        camera,
+        viewport: [400.0, 400.0],
+        pixels_per_point: 1.0,
+        edge_alpha: 0.5,
+        arrows: true,
+        theme: Theme::LIGHT,
+    };
+    let madrid = spot(40.4, -3.7);
+    let img = offscreen::render(&device, &queue, &scene, &[madrid], Some(&map), &params).unwrap();
+    let px = |w: [f32; 2]| {
+        let p = camera.to_screen(w).map(|x| (x + 200.0) as usize);
+        let i = (p[1] * 400 + p[0]) * 4;
+        [img.rgba[i], img.rgba[i + 1], img.rgba[i + 2]]
+    };
+    let same =
+        |c: [f32; 4], got: [u8; 3]| (0..3).all(|i| ((c[i] * 255.0) as u8).abs_diff(got[i]) < 4);
+    assert_eq!(px(madrid), [255, 0, 0]);
+    let (land, sea) = (px(spot(24.0, 5.0)), px(spot(30.0, -45.0)));
+    assert!(same(params.theme.land, land), "tierra {land:?}");
+    assert!(same(params.theme.background, sea), "mar {sea:?}");
 }

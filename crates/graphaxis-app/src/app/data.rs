@@ -36,6 +36,7 @@ impl App {
         self.table.tab = tab;
         self.editing.forget();
         self.forms.links.forget();
+        self.forms.places.forget();
         self.options.clear();
         self.recalc = Recalc::default();
         // Los avisos del proyecto anterior dejan de tener sentido.
@@ -43,6 +44,11 @@ impl App {
         self.new_filter = None;
         self.forms.radial_metric = metric::DEGREE.into();
         self.engine = None;
+        if let Some(m) = self.map.take() {
+            self.camera = m.graph_camera();
+        }
+        self.map_camera = None;
+        self.map_seen = u64::MAX;
         self.seen_frame = usize::MAX;
         let Some(g) = &s.graph else { return };
         self.bends = scene::bends(g);
@@ -251,6 +257,7 @@ impl App {
                     self.auto_fit = true;
                 }
             }
+            Event::MapReady(m) => self.map_ready(m),
             Event::Job(key, job, r) => self.finish_job(s, key, job, r),
             Event::Failed(key, msg) => {
                 self.running.retain(|r| r.key != key);
