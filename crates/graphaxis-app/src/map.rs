@@ -81,7 +81,8 @@ pub struct MapState {
     graph: (Camera, bool),
     /// La física estaba en marcha al entrar.
     resume: bool,
-    tray_open: bool,
+    /// Bandeja desplegada. Sin tocarla, depende del espacio.
+    tray_open: Option<bool>,
     /// Nodo de la bandeja que se está arrastrando.
     carry: Option<u32>,
 }
@@ -547,7 +548,7 @@ impl App {
             loading: false,
             graph: (self.camera, self.auto_fit),
             resume,
-            tray_open: true,
+            tray_open: None,
             carry: None,
         }));
         self.editing.cancel();
@@ -813,7 +814,8 @@ impl App {
         }
         let l = self.lang();
         let t = Tokens::of(ui);
-        let (n, open) = (m.missing.len(), m.tray_open);
+        let n = m.missing.len();
+        let open = m.tray_open.unwrap_or(rect.width() >= 620.0);
         let missing = &m.missing;
         let rows = n.min(7);
         let h = if open {
@@ -823,7 +825,7 @@ impl App {
         };
         // Baja lo necesario para no tapar el selector ni la barra de edición.
         let top = match rect.width() {
-            w if w < 620.0 => 100.0,
+            w if w < 380.0 => 100.0,
             w if w < 730.0 => 56.0,
             _ => 12.0,
         };
@@ -912,7 +914,9 @@ impl App {
             self.later(Cmd::Resolve);
         }
         let Some(m) = &mut self.map else { return };
-        m.tray_open ^= toggle;
+        if toggle {
+            m.tray_open = Some(!open);
+        }
         m.carry = carry.or(m.carry);
         let Some(v) = m.carry else { return };
         let (at, down) = ui.input(|i| (i.pointer.latest_pos(), i.pointer.any_down()));

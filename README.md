@@ -212,15 +212,20 @@ irregularidad.
 
 ### Rendimiento
 
-Memoria residente de la versión 0.2.0 en Windows, sin tarjeta gráfica (equipo de
-integración continua, dibujo por software):
+Memoria residente en Windows, sin tarjeta gráfica (equipo de integración continua,
+dibujo por software):
 
-| Grafo | Memoria |
-| --- | --- |
-| Sin datos | 74 MB |
-| 800 nodos, 3190 aristas | 85 MB |
-| 10 000 nodos, 39 990 aristas | 103 MB |
-| 50 000 nodos, 199 990 aristas | 141 MB |
+| Grafo | 0.2.0 | 0.3.0 |
+| --- | --- | --- |
+| Sin datos | 74 MB | 74 MB |
+| 800 nodos, 3190 aristas | 85 MB | 86 MB |
+| 10 000 nodos, 39 990 aristas | 103 MB | 105 MB |
+| 50 000 nodos, 199 990 aristas | 141 MB | 138 MB |
+
+El mapa se carga al abrirlo y ocupa entre 10 y 15 MB (medido en Linux). El
+ejecutable de Windows pasa de 38,3 a 42,6 MB por los datos cartográficos y la lectura
+y escritura de Excel. Con 50 000 nodos y 199 990 aristas, buscar enlaces probables
+costó 0,1 s y evaluar las seis medidas 0,6 s (Linux, 4 núcleos).
 
 Los datos de GraphAxis ocupan unos 32 MB en el último caso; el resto es el
 sistema gráfico y varía con el controlador y la resolución. Las capturas de esta
