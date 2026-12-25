@@ -8,6 +8,7 @@ pub mod history;
 pub mod jobs;
 pub mod protocol;
 pub mod recovery;
+pub mod relations;
 pub mod schema;
 pub mod server;
 pub mod session;

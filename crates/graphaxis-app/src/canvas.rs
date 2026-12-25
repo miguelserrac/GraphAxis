@@ -80,6 +80,7 @@ impl App {
             return;
         }
         self.paint_ghosts(&ui.painter().with_clip_rect(rect), rect, &Tokens::of(ui));
+        self.paint_suggestions(&ui.painter().with_clip_rect(rect), s, rect, &Tokens::of(ui));
         self.interact(ui, s, rect);
         self.labels(ui, s, rect);
         self.show_legend(ui, s, rect);
@@ -93,6 +94,11 @@ impl App {
     pub fn screen(&self, rect: Rect, u: u32) -> Pos2 {
         let p = self.camera.to_screen(self.positions[u as usize]);
         rect.center() + vec2(p[0], p[1])
+    }
+
+    /// Radio de un nodo en puntos de pantalla.
+    pub fn node_px(&self, u: u32) -> f32 {
+        node_radius_px(self.radii[u as usize], self.camera.zoom)
     }
 
     /// Etiquetas de los nodos relevantes, sin solaparse entre sí.

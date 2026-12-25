@@ -148,6 +148,7 @@ impl App {
         self.hover = None;
         self.mapped = None;
         self.editing.forget();
+        self.forms.links.forget();
         self.options.clear();
         self.community_ptr = 0;
         self.impact_key = Default::default();

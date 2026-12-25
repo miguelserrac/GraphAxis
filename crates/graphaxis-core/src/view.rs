@@ -93,6 +93,25 @@ pub mod metric {
     }
 }
 
+/// Columnas de atributos que la aplicación crea y sabe leer. Son datos como
+/// los demás: se editan, se exportan y se deshacen.
+pub mod column {
+    /// Nota escrita durante la revisión.
+    pub const NOTE: &str = "note";
+    /// De dónde sale una arista; vacío si venía en los datos.
+    pub const LINK_ORIGIN: &str = "link_origin";
+    const SUGGESTED: &str = "suggested";
+
+    /// Valor de [`LINK_ORIGIN`] para una sugerencia aceptada.
+    pub fn suggested_by(metric: &str) -> String {
+        format!("{SUGGESTED} ({metric})")
+    }
+
+    pub fn is_suggested(origin: &str) -> bool {
+        origin.starts_with(SUGGESTED)
+    }
+}
+
 /// Idioma de la interfaz y de los informes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -367,11 +386,15 @@ pub struct Stale {
     pub findings: Vec<FindingKind>,
     /// Curvas de percolación.
     pub curves: bool,
+    /// Enlaces probables.
+    pub links: bool,
+    /// Posibles duplicados.
+    pub duplicates: bool,
 }
 
 impl Stale {
     pub fn is_empty(&self) -> bool {
-        self.metrics.is_empty() && self.findings.is_empty() && !self.curves
+        *self == Self::default()
     }
 }
 
@@ -387,4 +410,75 @@ pub struct Finding {
     pub edges: Vec<u32>,
     #[serde(default)]
     pub pinned: bool,
+}
+
+/// Enlace que no está en los datos y podría existir. No es un hecho: mientras
+/// no se acepta, no cuenta en ningún cálculo.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Suggestion {
+    pub source: u32,
+    pub target: u32,
+    pub score: f64,
+    /// Medida que lo propone.
+    pub metric: String,
+    /// Vecinos comunes que lo explican.
+    pub common: Vec<u32>,
+}
+
+/// Dos nodos que podrían ser la misma entidad.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Duplicate {
+    pub a: u32,
+    pub b: u32,
+    pub score: f64,
+    /// Parecido del nombre en `[0, 1]`.
+    pub name: f64,
+    /// Parte de los vecinos de ambos que comparten.
+    pub neighbors: f64,
+    pub common: usize,
+}
+
+/// Propuestas pendientes de decidir y las ya rechazadas, para no repetirlas.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Relations {
+    pub links: Vec<Suggestion>,
+    /// Pares descartados, con el índice menor delante.
+    pub discarded: Vec<(u32, u32)>,
+    pub duplicates: Vec<Duplicate>,
+    /// Pares que se ha dicho que son entidades distintas.
+    pub distinct: Vec<(u32, u32)>,
+}
+
+impl Relations {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Traslada los índices a otra numeración y olvida lo que ya no existe.
+    pub fn follow(&mut self, forward: &[u32]) {
+        let to = |u: u32| forward.get(u as usize).copied().filter(|&v| v != u32::MAX);
+        let pair = |&(a, b): &(u32, u32)| {
+            let (a, b) = (to(a)?, to(b)?);
+            Some((a.min(b), a.max(b)))
+        };
+        self.links.retain_mut(|x| {
+            let (Some(a), Some(b)) = (to(x.source), to(x.target)) else {
+                return false;
+            };
+            (x.source, x.target) = (a, b);
+            x.common = x.common.iter().filter_map(|&u| to(u)).collect();
+            true
+        });
+        self.duplicates.retain_mut(|x| {
+            let Some((a, b)) = pair(&(x.a, x.b)) else {
+                return false;
+            };
+            (x.a, x.b) = (a, b);
+            true
+        });
+        for v in [&mut self.discarded, &mut self.distinct] {
+            *v = v.iter().filter_map(pair).collect();
+        }
+    }
 }

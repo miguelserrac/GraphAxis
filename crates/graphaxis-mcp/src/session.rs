@@ -63,6 +63,7 @@ impl SharedGraphState {
             } else {
                 Default::default()
             },
+            relations: self.relations.clone(),
         };
         Some(SaveJob {
             project,
@@ -95,6 +96,7 @@ impl SharedGraphState {
         self.findings = p.findings;
         self.set_pinned_mask(&p.pinned);
         self.stale = p.stale;
+        self.relations = p.relations;
         self.bookmarks = p.bookmarks;
         if let (Some(c), Some(g)) = (self.community_labels(), &self.graph) {
             let v = GraphView::full(&g.topo);

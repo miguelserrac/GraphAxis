@@ -17,6 +17,7 @@ pub mod filter;
 pub mod generate;
 pub mod graph;
 pub mod io;
+pub mod names;
 pub mod project;
 pub mod quick;
 pub mod rng;

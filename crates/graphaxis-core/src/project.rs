@@ -7,13 +7,13 @@ use crate::{
     graph::{Graph, GraphBuilder},
     io::{self, Imported, Mapping},
     table::{ColumnKind, Table},
-    view::{CameraBookmark, FilterState, Finding, LayoutKind, Stale, VisualStyle},
+    view::{CameraBookmark, FilterState, Finding, LayoutKind, Relations, Stale, VisualStyle},
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 /// Versión del esquema del archivo de proyecto.
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 /// Origen de los datos del proyecto.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -252,6 +252,9 @@ pub struct Project {
     /// Resultados calculados antes de la última edición.
     #[serde(default, skip_serializing_if = "Stale::is_empty")]
     pub stale: Stale,
+    /// Enlaces sugeridos y posibles duplicados.
+    #[serde(default, skip_serializing_if = "Relations::is_empty")]
+    pub relations: Relations,
 }
 
 /// Resultado de abrir un proyecto.
@@ -306,6 +309,8 @@ impl Project {
         p.findings.retain(|f| {
             f.nodes.iter().all(|&u| (u as usize) < n) && f.edges.iter().all(|&e| (e as usize) < m)
         });
+        let same: Vec<u32> = (0..n as u32).collect();
+        p.relations.follow(&same);
         Ok(Loaded {
             hash_matches: graph.hash() == p.data_hash,
             project: p,

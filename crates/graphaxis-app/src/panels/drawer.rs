@@ -38,6 +38,10 @@ pub enum Tab {
     Nodes,
     Edges,
     Findings,
+    /// Enlaces sugeridos.
+    Links,
+    /// Posibles duplicados.
+    Duplicates,
     /// Comparación con otro grafo.
     Changes,
     Log,
@@ -301,7 +305,7 @@ impl TableState {
     }
 }
 
-const ROW: f32 = 22.0;
+pub const ROW: f32 = 22.0;
 
 /// Columnas de una tabla en el orden en que se muestran.
 fn fields(g: &Graph, on: On) -> Vec<Field> {
@@ -393,13 +397,25 @@ impl App {
                 format!("{}{}", l.t("Registro MCP", "MCP log"), n(s.log.len())),
             ),
         ];
+        let (links, pairs) = (s.relations.links.len(), s.relations.duplicates.len());
+        let extra = [
+            (Tab::Links, l.t("Sugerencias", "Suggestions"), links),
+            (Tab::Duplicates, l.t("Duplicados", "Duplicates"), pairs),
+        ];
+        let mut at = 3;
+        for (tab, name, k) in extra {
+            if k > 0 || self.table.tab == tab {
+                items.insert(at, (tab, format!("{name}{}", n(k))));
+                at += 1;
+            }
+        }
         if let Some(c) = &s.compare {
             let text = format!(
                 "{}{}",
                 l.t("Comparación", "Comparison"),
                 n(c.result.items.len())
             );
-            items.insert(3, (Tab::Changes, text));
+            items.insert(at, (Tab::Changes, text));
         }
         Frame::new()
             .inner_margin(Margin::symmetric(8, 0))
@@ -452,6 +468,8 @@ impl App {
                             if s.graph.is_some() && room > 210.0 {
                                 self.row_buttons(ui, s);
                             }
+                        } else if self.table.tab == Tab::Links && room > 330.0 {
+                            self.link_buttons(ui, s);
                         } else if self.table.tab == Tab::Changes && room > 330.0 {
                             self.change_buttons(ui);
                         } else if self.table.tab == Tab::Log
@@ -484,6 +502,8 @@ impl App {
             Tab::Nodes => self.data_table(ui, s, &g, On::Nodes),
             Tab::Edges => self.data_table(ui, s, &g, On::Edges),
             Tab::Findings => self.finding_table(ui, s, &g),
+            Tab::Links => self.link_table(ui, s, &g),
+            Tab::Duplicates => self.duplicate_table(ui, s, &g),
             Tab::Changes => self.change_table(ui, s, &g),
             Tab::Log => self.log_table(ui, s),
         }
@@ -1185,7 +1205,7 @@ impl App {
     }
 }
 
-fn builder<'a>(ui: &'a mut Ui, id: &str, height: f32) -> TableBuilder<'a> {
+pub fn builder<'a>(ui: &'a mut Ui, id: &str, height: f32) -> TableBuilder<'a> {
     ui.style_mut().interaction.selectable_labels = false;
     TableBuilder::new(ui)
         .id_salt(id)
@@ -1280,13 +1300,13 @@ fn row_menu(
     }
 }
 
-fn title(ui: &mut Ui, x: &str) {
+pub fn title(ui: &mut Ui, x: &str) {
     let c = Tokens::of(ui).text2;
     ui.label(RichText::new(x).font(theme::strong(11.0)).color(c));
 }
 
 /// Celda recortada; las numéricas se alinean a la derecha.
-fn text(ui: &mut Ui, x: &str, mono: bool, dim: bool, right: bool) {
+pub fn text(ui: &mut Ui, x: &str, mono: bool, dim: bool, right: bool) {
     let t = Tokens::of(ui);
     let r = ui.available_rect_before_wrap();
     let font = if mono {

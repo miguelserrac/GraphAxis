@@ -598,6 +598,12 @@ impl App {
                     let text = l.t("Fusionar con…", "Merge into…");
                     item(ui, Icon::Merge, text, "", Cmd::MergeWith(u));
                 }
+                if let &[a, b] = s.selection.as_slice() {
+                    let text = l.t("Comparar y fusionar…", "Compare and merge…");
+                    item(ui, Icon::Compare, text, "", Cmd::CompareNodes(a, b));
+                }
+                let text = l.t("Nodos parecidos a este", "Nodes similar to this");
+                item(ui, Icon::Search, text, "", Cmd::Similar(u));
                 let text = if s.selection.iter().all(|&u| s.pinned.get(u)) {
                     l.t("Soltar posición", "Unpin position")
                 } else {

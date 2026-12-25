@@ -315,24 +315,46 @@ pub fn segmented<T: Copy + PartialEq>(ui: &mut Ui, value: &mut T, items: &[(T, &
 /// Pestañas subrayadas.
 pub fn tabs<T: Copy + PartialEq>(ui: &mut Ui, value: &mut T, items: &[(T, String)]) {
     let t = Tokens::of(ui);
+    let font = |on: bool, size: f32| {
+        if on {
+            theme::strong(size)
+        } else {
+            FontId::proportional(size)
+        }
+    };
+    // Si no caben, se estrechan antes que salirse del panel.
+    let width = |size: f32| -> f32 {
+        let one = |(v, label): &(T, String)| {
+            let f = font(v == value, size);
+            let g = ui.painter().layout_no_wrap(label.clone(), f, t.text);
+            g.size().x
+        };
+        items.iter().map(one).sum()
+    };
+    let (room, n) = (ui.available_width(), items.len().max(1) as f32);
+    let size = if width(12.0) + 9.0 * n > room {
+        11.0
+    } else {
+        12.0
+    };
+    let pad = ((room - width(size)) / n).clamp(6.0, 14.0);
     for (v, label) in items {
         let on = *v == *value;
-        let font = if on {
-            theme::strong(12.0)
-        } else {
-            FontId::proportional(12.0)
-        };
+        let font = font(on, size);
         let g = ui
             .painter()
             .layout_no_wrap(label.clone(), font, Color32::PLACEHOLDER);
-        let (rect, r) = ui.allocate_exact_size(vec2(g.size().x + 14.0, 30.0), Sense::click());
+        let (rect, r) = ui.allocate_exact_size(vec2(g.size().x + pad, 30.0), Sense::click());
         r.widget_info(|| WidgetInfo::selected(Role::Button, true, on, label));
         let c = if on || r.hovered() { t.text } else { t.text2 };
         ui.painter().galley(rect.center() - g.size() / 2.0, g, c);
         if on {
             let y = rect.bottom() - 1.0;
-            ui.painter()
-                .hline(rect.x_range().shrink(7.0), y, Stroke::new(2.0, t.accent));
+            ui.painter().hline(
+                rect.x_range().shrink(pad / 2.0),
+                y,
+                Stroke::new(2.0, t.accent),
+            );
         }
         if r.clicked() {
             *value = *v;

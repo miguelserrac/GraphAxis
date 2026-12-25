@@ -7,7 +7,7 @@ use crate::{
     editors::{draft_field, value_field},
     icons::Icon,
     names,
-    panels::status::thousands,
+    panels::{relations::origin_name, status::thousands},
     theme::{self, Tokens},
     widgets::{self, card, field, kv, kv_color, section, swatch, Btn, Kind},
 };
@@ -183,6 +183,19 @@ impl App {
             l,
         );
         self.neighbours(ui, s, g, u);
+        self.similar_list(ui, s, g, u);
+        if self.forms.links.similar.as_ref().is_none_or(|x| x.0 != u)
+            && Btn::new(l.t("Nodos parecidos a este", "Nodes similar to this"))
+                .full()
+                .hint(l.t(
+                    "Nodos que comparten más vecinos con él",
+                    "Nodes sharing the most neighbours with it",
+                ))
+                .show(ui)
+                .clicked()
+        {
+            self.exec(s, Cmd::Similar(u));
+        }
     }
 
     /// Campos editables de uno o varios elementos.
@@ -524,6 +537,9 @@ impl App {
             if Btn::new(&t).full().show(ui).clicked() {
                 self.exec(s, Cmd::Go(u));
             }
+        }
+        if let Some(x) = origin_name(g, e, l) {
+            ui.label(RichText::new(x).color(Tokens::of(ui).warn_text()));
         }
         self.data_card(ui, s, g, On::Edges, &[e], focus);
         let dropped = s.masks.dropped_edges.get(e);

@@ -5,7 +5,7 @@ use crate::{
     build::{ColumnDraft, CombineDraft, EdgeDraft, NewDraft, QuickDraft},
     export::Format,
     icons::Icon,
-    panels::{inspector::cell, status::thousands},
+    panels::{inspector::cell, relations::MergeDraft, status::thousands},
     theme::{self, Tokens, ACCENTS},
     widgets::{self, card, combo, field, section, segmented, Btn, Kind},
 };
@@ -37,6 +37,8 @@ pub enum Dialog {
     Column(ColumnDraft),
     Combine(Box<CombineDraft>),
     Recover(Vec<recovery::Copy>),
+    /// Dos nodos lado a lado, para fusionarlos.
+    Merge(MergeDraft),
     /// Acción pendiente y si se está guardando antes de continuarla.
     Unsaved(Pending, bool),
 }
@@ -193,7 +195,7 @@ impl App {
             Dialog::Import(_) => 640.0,
             Dialog::Mcp(_) => 520.0,
             Dialog::Settings | Dialog::New(_) | Dialog::Combine(_) => 460.0,
-            Dialog::Quick(_) => 680.0,
+            Dialog::Quick(_) | Dialog::Merge(_) => 680.0,
             Dialog::Recover(_) => 520.0,
             _ => 400.0,
         };
@@ -219,6 +221,7 @@ impl App {
                     Dialog::Column(d) => self.column_dialog(ui, s, d),
                     Dialog::Combine(d) => self.combine_dialog(ui, s, d),
                     Dialog::Recover(d) => self.recover_dialog(ui, s, d),
+                    Dialog::Merge(d) => self.merge_dialog(ui, s, d),
                     Dialog::Unsaved(p, saving) => self.unsaved_dialog(ui, s, p, saving),
                 }
             });

@@ -5,6 +5,7 @@ use crossbeam_channel::Sender;
 use graphaxis_algo::{
     community::{CommunityInfo, Method},
     resilience::{Curve, Impact},
+    similarity::Evaluation,
 };
 use graphaxis_core::{
     compare::{self, Comparison},
@@ -12,7 +13,8 @@ use graphaxis_core::{
     io::Mapping,
     project::Source,
     view::{
-        metric, CameraBookmark, FilterState, Finding, Lang, LayoutKind, Palette, Stale, VisualStyle,
+        metric, CameraBookmark, FilterState, Finding, Lang, LayoutKind, Palette, Relations, Stale,
+        VisualStyle,
     },
     BitSet, Graph, Masks,
 };
@@ -134,6 +136,9 @@ pub struct SharedGraphState {
     pub impact: Option<Impact>,
     pub curves: Vec<Curve>,
     pub notes: HashMap<String, MetricNote>,
+    pub relations: Relations,
+    /// Qué medidas recuperan aristas ocultas, según la última evaluación.
+    pub evaluation: Option<Evaluation>,
     pub compare: Option<Compared>,
     pub frames: Option<Arc<PositionFrames>>,
     pub log: Vec<LogEntry>,
@@ -191,6 +196,8 @@ impl Default for SharedGraphState {
             impact: None,
             curves: Vec::new(),
             notes: HashMap::new(),
+            relations: Relations::default(),
+            evaluation: None,
             compare: None,
             frames: None,
             log: Vec::new(),
@@ -255,6 +262,8 @@ impl SharedGraphState {
         self.impact = None;
         self.curves.clear();
         self.notes.clear();
+        self.relations = Relations::default();
+        self.evaluation = None;
         self.compare = None;
         self.frames = None;
         self.history.clear();

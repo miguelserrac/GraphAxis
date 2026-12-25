@@ -1,6 +1,6 @@
 //! Traduce el estado del grafo a instancias de GPU, leyenda y orden de etiquetas.
 
-use crate::{compare::plural, theme::ALERT};
+use crate::{compare::plural, panels::relations::suggested_edges, theme::ALERT};
 use graphaxis_core::{
     compare::Change,
     view::{category_color, metric, Lang, Palette},
@@ -339,6 +339,7 @@ pub fn build(
         .fold((f32::MAX, f32::MIN), |(a, b), &w| (a.min(w), b.max(w)));
     let span = (hi - lo).max(f32::MIN_POSITIVE);
     let directed = if t.directed { edge_flag::DIRECTED } else { 0 };
+    let suggested = suggested_edges(g);
     let mut edges = Vec::with_capacity(m);
     let mut top = Vec::new();
     for e in 0..m as u32 {
@@ -385,6 +386,10 @@ pub fn build(
             alpha = 26;
         } else if picking {
             alpha = 110;
+        }
+        if suggested.get(e) {
+            // Aceptada, pero no comprobada: trazo discontinuo.
+            flags |= edge_flag::DASHED;
         }
         let inst = EdgeInstance::new(a, b, pack_rgba(color, alpha), width, flags);
         if lit || dropped || mark.is_some() {

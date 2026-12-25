@@ -13,7 +13,7 @@ use egui::{
     pos2, vec2, Align2, Area, Frame, Id, Key, Margin, Order, Rect, ScrollArea, Sense, Stroke,
     TextEdit,
 };
-use graphaxis_core::{demos::Demo, edit::On, view::Lang, view::LayoutKind, Graph};
+use graphaxis_core::{demos::Demo, edit::On, names::fold, view::Lang, view::LayoutKind, Graph};
 use graphaxis_mcp::{Job, SharedGraphState};
 
 #[derive(Default)]
@@ -44,22 +44,6 @@ impl PaletteState {
         self.toggle();
         self.terminal = Some(source);
     }
-}
-
-/// Minúsculas sin tildes, para que «pagina» encuentre «página».
-pub fn fold(s: &str) -> String {
-    s.chars()
-        .flat_map(char::to_lowercase)
-        .map(|c| match c {
-            'á' | 'à' | 'ä' | 'â' => 'a',
-            'é' | 'è' | 'ë' | 'ê' => 'e',
-            'í' | 'ì' | 'ï' | 'î' => 'i',
-            'ó' | 'ò' | 'ö' | 'ô' => 'o',
-            'ú' | 'ù' | 'ü' | 'û' => 'u',
-            'ñ' => 'n',
-            c => c,
-        })
-        .collect()
 }
 
 /// Todas las palabras de la consulta aparecen en el texto.
@@ -162,6 +146,16 @@ impl App {
                 Job::CriticalPath,
                 Job::Forest { maximum: false },
                 Job::Forest { maximum: true },
+                Job::Links {
+                    metric: f.links.metric,
+                    dir: f.links.dir,
+                    limit: f.links.limit,
+                },
+                Job::Evaluate {
+                    dir: f.links.dir,
+                    fraction: f.links.hidden.round() / 100.0,
+                },
+                Job::Duplicates(f.links.duplicates),
             ];
             v.extend(jobs.into_iter().map(|j| {
                 (

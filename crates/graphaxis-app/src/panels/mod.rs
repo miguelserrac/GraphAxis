@@ -3,6 +3,7 @@
 pub mod drawer;
 pub mod inspector;
 pub mod left;
+pub mod relations;
 pub mod status;
 pub mod top;
 
@@ -38,8 +39,8 @@ impl App {
             .frame(frame(10, 0))
             .show(ui, |ui| self.status_bar(ui, s));
         Panel::left("left")
-            .default_size(292.0)
-            .size_range(230.0..=420.0)
+            .default_size(324.0)
+            .size_range(272.0..=440.0)
             .resizable(true)
             .frame(frame(0, 0))
             .show(ui, |ui| contained(ui, |ui| self.left_panel(ui, s)));

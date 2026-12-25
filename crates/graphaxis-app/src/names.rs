@@ -2,7 +2,7 @@
 
 use graphaxis_core::{
     demos::Demo,
-    view::{metric, Lang, LayoutKind, Palette},
+    view::{column, metric, Lang, LayoutKind, Palette},
 };
 use graphaxis_mcp::Job;
 
@@ -69,6 +69,8 @@ pub fn column(name: &str, l: Lang) -> String {
         "label" => ("Etiqueta", "Label"),
         "category" => ("Categoría", "Category"),
         "timestamp" => ("Fecha", "Timestamp"),
+        column::NOTE => ("Nota", "Note"),
+        column::LINK_ORIGIN => ("Origen del enlace", "Link origin"),
         _ => return name.to_owned(),
     };
     l.t(es, en).to_owned()
@@ -152,6 +154,9 @@ pub fn job(j: &Job, l: Lang) -> &'static str {
         Job::Katz { .. } => "Katz",
         Job::Topological => l.t("Orden topológico", "Topological order"),
         Job::CriticalPath => l.t("Ruta crítica", "Critical path"),
+        Job::Links { .. } => l.t("Enlaces probables", "Likely links"),
+        Job::Evaluate { .. } => l.t("Evaluación de medidas", "Measure evaluation"),
+        Job::Duplicates(_) => l.t("Posibles duplicados", "Possible duplicates"),
         Job::Forest { maximum: false } => l.t("Árbol de expansión mínimo", "Minimum spanning tree"),
         Job::Forest { maximum: true } => l.t("Árbol de expansión máximo", "Maximum spanning tree"),
     }

@@ -9,9 +9,11 @@ use graphaxis_algo::{
     centrality::{self, PageRankParams, SampleParams},
     community::{self, Method},
     connectivity,
+    duplicates::{self, DuplicateParams, Duplicates},
     flow::{self, MaxFlow},
     paths::{self, Path},
     resilience::{self, Curve, CurveParams, Impact},
+    similarity::{self, EvalParams, Evaluation, Metric, Prediction, Vicinity},
     structure::{self, CriticalPath, Forest, Order},
     AlgoError, AlgoResult, Task,
 };
@@ -19,7 +21,7 @@ use graphaxis_core::{
     view::{metric, Finding, FindingKind},
     BitSet, ColumnData, Graph, Masks,
 };
-use std::time::Instant;
+use std::{collections::HashSet, time::Instant};
 
 /// Hallazgos por tipo que se conservan como máximo.
 const MAX_FINDINGS: usize = 200;
@@ -74,6 +76,18 @@ pub enum Job {
     Forest {
         maximum: bool,
     },
+    /// Pares sin conectar que podrían estarlo.
+    Links {
+        metric: Metric,
+        dir: Vicinity,
+        limit: usize,
+    },
+    /// Mide qué medida recupera mejor aristas ocultas.
+    Evaluate {
+        dir: Vicinity,
+        fraction: f64,
+    },
+    Duplicates(DuplicateParams),
 }
 
 /// Resultado de un análisis de estructura.
@@ -114,6 +128,9 @@ impl Job {
             Self::CriticalPath => "critical_path",
             Self::Forest { maximum: false } => "forest_min",
             Self::Forest { maximum: true } => "forest_max",
+            Self::Links { .. } => "links",
+            Self::Evaluate { .. } => "evaluate_links",
+            Self::Duplicates(_) => "duplicates",
         }
     }
 }
@@ -127,6 +144,10 @@ pub struct JobInput {
     pub seed: u64,
     pub terminals: (Option<u32>, Option<u32>),
     pub communities: Option<Vec<i64>>,
+    /// Pares que ya se han descartado como enlace.
+    pub discarded: HashSet<(u32, u32)>,
+    /// Pares que ya se sabe que no son la misma entidad.
+    pub distinct: HashSet<(u32, u32)>,
 }
 
 impl JobInput {
@@ -138,6 +159,8 @@ impl JobInput {
             seed: s.seed,
             terminals: s.terminals,
             communities: s.community_labels(),
+            discarded: s.relations.discarded.iter().copied().collect(),
+            distinct: s.relations.distinct.iter().copied().collect(),
         })
     }
 }
@@ -155,6 +178,9 @@ pub struct JobOutput {
     pub paths: Option<Vec<Path>>,
     pub flow: Option<MaxFlow>,
     pub structure: Option<Structure>,
+    pub links: Option<Prediction>,
+    pub evaluation: Option<Evaluation>,
+    pub duplicates: Option<Duplicates>,
     /// Atenuación usada por Katz.
     pub alpha: Option<f64>,
     /// Recuento total cuando los hallazgos están recortados.
@@ -419,6 +445,25 @@ pub fn execute(job: &Job, input: &JobInput, task: &Task) -> AlgoResult<JobOutput
             };
             o.curves = Some(resilience::percolation(&v, &p, task)?);
         }
+        Job::Links { metric, dir, limit } => {
+            let p = similarity::predict(&v, *metric, *dir, *limit, &input.discarded, task)?;
+            o.total = p.links.len();
+            o.links = Some(p);
+        }
+        Job::Evaluate { dir, fraction } => {
+            let p = EvalParams {
+                dir: *dir,
+                fraction: *fraction,
+                seed: input.seed,
+            };
+            o.evaluation = Some(similarity::evaluate(&v, p, task)?);
+        }
+        Job::Duplicates(p) => {
+            let d = duplicates::duplicates(&input.graph, &v, *p, &input.distinct, task)?;
+            o.total = d.found;
+            o.truncated = d.found > d.pairs.len();
+            o.duplicates = Some(d);
+        }
     }
     if let Some(Structure::Blocked(c)) = &o.structure {
         o.total = c.len();
@@ -502,6 +547,17 @@ pub fn apply(s: &mut SharedGraphState, job: &Job, o: &JobOutput) -> bool {
     }
     if let Some(c) = &o.curves {
         s.curves.clone_from(c);
+    }
+    if let Some(p) = &o.links {
+        s.relations.links.clone_from(&p.links);
+        s.stale.links = false;
+    }
+    if let Some(e) = &o.evaluation {
+        s.evaluation = Some(e.clone());
+    }
+    if let Some(d) = &o.duplicates {
+        s.relations.duplicates.clone_from(&d.pairs);
+        s.stale.duplicates = false;
     }
     s.touch();
     true

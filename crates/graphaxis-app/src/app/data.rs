@@ -35,6 +35,7 @@ impl App {
         self.table = TableState::default();
         self.table.tab = tab;
         self.editing.forget();
+        self.forms.links.forget();
         self.options.clear();
         self.recalc = Recalc::default();
         // Los avisos del proyecto anterior dejan de tener sentido.

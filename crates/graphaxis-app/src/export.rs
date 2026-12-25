@@ -261,6 +261,7 @@ impl App {
         let t = Tokens::current(&self.ctx, self.settings.dark);
         let mut boxes: Vec<Rect> = Vec::new();
         self.paint_ghosts(p, rect, &t);
+        self.paint_suggestions(p, s, rect, &t);
         if let Some(name) = self.legend_title(s) {
             let rows: Vec<(String, Color32)> = match self.legend() {
                 Legend::None => Vec::new(),

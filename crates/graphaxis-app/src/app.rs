@@ -9,7 +9,12 @@ use crate::{
     interact::{Editing, Tool},
     names,
     palette::PaletteState,
-    panels::{drawer::TableState, left::LeftTab, status::thousands},
+    panels::{
+        drawer::{Tab, TableState},
+        left::LeftTab,
+        relations::RelationForms,
+        status::thousands,
+    },
     scene::{self, Coloring, Legend},
     settings::Settings,
     theme::{Accent, Tokens},
@@ -20,7 +25,7 @@ use graphaxis_algo::{
     centrality::DEFAULT_PIVOTS,
     community::Method,
     paths::{ego_network, Direction, Path as GraphPath},
-    report::fmt_num,
+    report::{fmt_num, metric_name},
     resilience::CurveParams,
     AlgoError, Task,
 };

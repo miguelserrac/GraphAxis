@@ -32,6 +32,7 @@ pub enum LeftTab {
     Data,
     Layout,
     Algorithms,
+    Relations,
     Audit,
 }
 
@@ -57,6 +58,10 @@ impl App {
             (
                 LeftTab::Algorithms,
                 l.t("Algoritmos", "Algorithms").to_owned(),
+            ),
+            (
+                LeftTab::Relations,
+                l.t("Relaciones", "Relations").to_owned(),
             ),
             (LeftTab::Audit, l.t("Auditoría", "Audit").to_owned()),
         ];
@@ -101,6 +106,7 @@ impl App {
                             LeftTab::Data => self.data_tab(ui, s),
                             LeftTab::Layout => self.layout_tab(ui, s),
                             LeftTab::Algorithms => self.algorithms_tab(ui, s),
+                            LeftTab::Relations => self.relations_tab(ui, s),
                             LeftTab::Audit => self.audit_tab(ui, s),
                         }
                     });
@@ -691,6 +697,12 @@ impl App {
                     .iter()
                     .map(|k| graphaxis_algo::report::finding_name(*k, l).to_owned()),
             );
+            if s.stale.links {
+                names.push(l.t("Enlaces probables", "Likely links").into());
+            }
+            if s.stale.duplicates {
+                names.push(l.t("Posibles duplicados", "Possible duplicates").into());
+            }
             if s.stale.curves {
                 names.push(l.t("Resiliencia", "Resilience").into());
             }
@@ -1013,14 +1025,17 @@ impl App {
     }
 
     /// Botón principal que se sustituye por el progreso mientras calcula.
-    fn big_button(&mut self, ui: &mut Ui, s: &mut SharedGraphState, job: Job, text: &str) {
+    pub fn big_button(&mut self, ui: &mut Ui, s: &mut SharedGraphState, job: Job, text: &str) {
         let key = job.key();
         if self.progress_row(ui, key, text) {
             return;
         }
         let done = self.done.get(key).map(|ms| millis(*ms));
         // Una sola acción destacada por pestaña.
-        let main = matches!(job, Job::Communities { .. } | Job::Cycles(_));
+        let main = matches!(
+            job,
+            Job::Communities { .. } | Job::Cycles(_) | Job::Links { .. }
+        );
         let kind = if main { Kind::Primary } else { Kind::Normal };
         let mut b = Btn::new(text).kind(kind).full();
         if let Some(d) = &done {

@@ -77,6 +77,16 @@ pub enum Cmd {
     /// Repite los análisis desactualizados o los retira.
     Recalculate,
     DropStale,
+    /// Nodos que comparten vecinos con el indicado.
+    Similar(u32),
+    /// Filas de la tabla de sugerencias.
+    AcceptLinks(Vec<usize>),
+    DiscardLinks(Vec<usize>),
+    ForgetDiscarded,
+    /// Muestra dos nodos lado a lado para fusionarlos.
+    CompareNodes(u32, u32),
+    KeepDistinct(u32, u32),
+    ForgetDistinct,
     Recoveries,
     Recover(recovery::Copy),
 }
@@ -161,6 +171,7 @@ pub struct Forms {
     pub curve: CurveParams,
     pub radial_metric: String,
     pub bookmark: String,
+    pub links: RelationForms,
 }
 
 impl Forms {
@@ -186,6 +197,7 @@ impl Default for Forms {
             curve: CurveParams::default(),
             radial_metric: metric::DEGREE.into(),
             bookmark: String::new(),
+            links: RelationForms::default(),
         }
     }
 }

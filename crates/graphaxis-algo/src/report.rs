@@ -10,7 +10,7 @@ use graphaxis_core::{
     compare::{Change, Comparison},
     datetime,
     edit::On,
-    view::{metric, Finding, FindingKind, Lang},
+    view::{column, metric, Finding, FindingKind, Lang},
     Graph, GraphView,
 };
 use std::fmt::Write;
@@ -63,6 +63,19 @@ pub fn fmt_num(x: f64) -> String {
         }
     } else {
         format!("{x:.3e}")
+    }
+}
+
+/// Nombre de una medida de similitud a partir de su clave.
+pub fn metric_name(key: &str, l: Lang) -> &str {
+    match key {
+        "common_neighbors" => l.t("Vecinos comunes", "Common neighbours"),
+        "jaccard" => "Jaccard",
+        "adamic_adar" => "Adamic-Adar",
+        "resource_allocation" => l.t("Asignación de recursos", "Resource allocation"),
+        "cosine" => l.t("Coseno", "Cosine"),
+        "preferential_attachment" => l.t("Conexión preferencial", "Preferential attachment"),
+        k => k,
     }
 }
 
@@ -232,6 +245,52 @@ fn structure(r: &ReportInput<'_>, b: &mut Vec<Block>) {
     if !out.is_empty() {
         b.push(Block::H2(s("Estructura", "Structure")));
         b.append(&mut out);
+    }
+}
+
+/// Aristas que nacieron como sugerencia: se listan aparte de los datos.
+fn suggested(r: &ReportInput<'_>, b: &mut Vec<Block>) {
+    let (g, l) = (r.graph, r.lang);
+    let s = |es: &str, en: &str| l.t(es, en).to_owned();
+    let Some(c) = g.edges.data(column::LINK_ORIGIN) else {
+        return;
+    };
+    let list: Vec<(u32, String)> = (0..g.edge_count() as u32)
+        .map(|e| (e, c.text(e)))
+        .filter(|x| column::is_suggested(&x.1))
+        .collect();
+    if list.is_empty() {
+        return;
+    }
+    b.push(Block::H2(s(
+        "Enlaces sugeridos aceptados",
+        "Accepted suggested links",
+    )));
+    b.push(Block::Text(s(
+        "Estas aristas no estaban en los datos: las propuso un cálculo y alguien las aceptó. Son hipótesis, no hechos comprobados, y cuentan en los análisis posteriores a su aceptación.",
+        "These edges were not in the data: a calculation proposed them and someone accepted them. They are hypotheses, not verified facts, and they count in analyses run after they were accepted.",
+    )));
+    let rows = list.iter().take(200).enumerate().map(|(i, (e, origin))| {
+        let e = *e as usize;
+        let m = origin.split(['(', ')']).nth(1).unwrap_or_default();
+        vec![
+            (i + 1).to_string(),
+            g.label(g.topo.edge_sources[e]).into(),
+            g.label(g.topo.edge_targets[e]).into(),
+            metric_name(m, l).into(),
+        ]
+    });
+    b.push(Block::Table(
+        vec![
+            "#".into(),
+            s("Origen", "Source"),
+            s("Destino", "Target"),
+            s("Medida", "Measure"),
+        ],
+        rows.collect(),
+    ));
+    if list.len() > 200 {
+        b.push(Block::Text(format!("… (+{})", list.len() - 200)));
     }
 }
 
@@ -450,6 +509,7 @@ fn build(r: &ReportInput<'_>) -> Vec<Block> {
         ));
     }
     structure(r, &mut b);
+    suggested(r, &mut b);
     b.push(Block::H2(s("Hallazgos de auditoría", "Audit findings")));
     if r.findings.is_empty() {
         b.push(Block::Text(s(

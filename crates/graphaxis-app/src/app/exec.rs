@@ -155,6 +155,13 @@ impl App {
             }
             Cmd::SetSource => s.terminals.0 = s.selection.first().copied().or(s.terminals.0),
             Cmd::SetTarget => s.terminals.1 = s.selection.first().copied().or(s.terminals.1),
+            c @ (Cmd::Similar(_)
+            | Cmd::AcceptLinks(_)
+            | Cmd::DiscardLinks(_)
+            | Cmd::ForgetDiscarded
+            | Cmd::ForgetDistinct
+            | Cmd::KeepDistinct(..)
+            | Cmd::CompareNodes(..)) => self.exec_relation(s, c),
             c => self.exec_edit(s, c),
         }
     }

@@ -11,14 +11,16 @@ use graphaxis_algo::{
     anomaly::{BrokerParams, CycleParams, PassThroughParams},
     centrality::{self, DEFAULT_PIVOTS},
     community::Method,
+    duplicates::DuplicateParams,
     resilience::{Curve, CurveParams, Impact},
+    similarity::{Evaluation, Metric, Vicinity},
 };
 use graphaxis_core::{
     edit::{follow, Delta, Edited, On, Remap},
     io::Mapping,
     project::Source,
     table::Column,
-    view::{metric, FilterState, Finding, FindingKind, Stale, VisualStyle},
+    view::{metric, FilterState, Finding, FindingKind, Relations, Stale, VisualStyle},
     BitSet, ColumnData, Edit, Error, Graph, GraphView, Masks, Msg, Result,
 };
 use graphaxis_layout::{force::initial_positions, Timeline};
@@ -59,6 +61,8 @@ struct Analysis {
     impact: Option<Impact>,
     curves: Vec<Curve>,
     stale: Stale,
+    relations: Relations,
+    evaluation: Option<Evaluation>,
     terminals: (Option<u32>, Option<u32>),
 }
 
@@ -218,6 +222,8 @@ impl SharedGraphState {
             impact: self.impact.clone(),
             curves: self.curves.clone(),
             stale: self.stale.clone(),
+            relations: self.relations.clone(),
+            evaluation: self.evaluation.clone(),
             terminals: self.terminals,
         }
     }
@@ -239,6 +245,8 @@ impl SharedGraphState {
         self.impact = a.impact;
         self.curves = a.curves;
         self.stale = a.stale;
+        self.relations = a.relations;
+        self.evaluation = a.evaluation;
         self.terminals = a.terminals;
     }
 
@@ -440,7 +448,17 @@ impl SharedGraphState {
                 follow_communities(c, &d, &nf);
             }
         }
+        if !nodes.is_identity() {
+            self.relations.follow(&nf);
+        }
         if structural {
+            // Lo que ya está conectado deja de ser una sugerencia.
+            let t = &graph.topo;
+            let near = |a: u32| t.raw_out(a).chain(t.raw_in(a));
+            self.relations
+                .links
+                .retain(|x| !near(x.source).any(|y| y.0 == x.target));
+            self.evaluation = None;
             self.impact = None;
             self.mark_stale(&graph);
         }
@@ -481,6 +499,8 @@ impl SharedGraphState {
         s.findings
             .retain(|k| self.findings.iter().any(|f| f.kind == *k));
         s.curves = !self.curves.is_empty();
+        s.links = !self.relations.links.is_empty();
+        s.duplicates = !self.relations.duplicates.is_empty();
     }
 
     /// Mantiene filtros y estilo apuntando a las columnas renombradas y suelta
@@ -654,6 +674,16 @@ impl SharedGraphState {
         if self.stale.curves {
             add(Job::Percolation(CurveParams::default()));
         }
+        if self.stale.links {
+            add(Job::Links {
+                metric: Metric::default(),
+                dir: Vicinity::default(),
+                limit: 100,
+            });
+        }
+        if self.stale.duplicates {
+            add(Job::Duplicates(DuplicateParams::default()));
+        }
         jobs
     }
 
@@ -712,6 +742,12 @@ impl SharedGraphState {
         }
         if stale.curves {
             self.curves.clear();
+        }
+        if stale.links {
+            self.relations.links.clear();
+        }
+        if stale.duplicates {
+            self.relations.duplicates.clear();
         }
         self.analysis_changed();
         self.follow_columns(&[]);

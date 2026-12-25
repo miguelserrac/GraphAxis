@@ -168,6 +168,53 @@ impl App {
                 }
             }
             Job::Impact => {}
+            Job::Links { .. } => {
+                self.forms.links.picked.clear();
+                if out.total == 0 {
+                    self.notify(l.t(
+                        "No hay pares sin conectar que compartan vecinos",
+                        "No unconnected pairs share neighbours",
+                    ));
+                } else {
+                    self.open_table(Tab::Links);
+                    self.notify(format!("{name}: {}", thousands(out.total)));
+                }
+            }
+            Job::Evaluate { .. } => {
+                if let Some(e) = &out.evaluation {
+                    match e.best {
+                        Some(m) => {
+                            self.forms.links.metric = m;
+                            self.notify(format!(
+                                "{}: {}",
+                                l.t("Medida recomendada", "Recommended measure"),
+                                metric_name(m.key(), l)
+                            ));
+                        }
+                        None => self.error(l.t(
+                            "Ninguna medida supera al azar en esta red",
+                            "No measure beats chance on this network",
+                        )),
+                    }
+                }
+            }
+            Job::Duplicates(_) => {
+                if out.total > 0 {
+                    self.open_table(Tab::Duplicates);
+                }
+                let mut t = format!("{name}: {}", thousands(out.total));
+                if let Some(d) = out.duplicates.filter(|d| d.generic > 0) {
+                    t.push_str(&format!(
+                        " · {} {}",
+                        d.generic,
+                        l.t(
+                            "nombres demasiado repetidos, sin comparar",
+                            "names too common to compare"
+                        )
+                    ));
+                }
+                self.notify(t);
+            }
         }
     }
 
