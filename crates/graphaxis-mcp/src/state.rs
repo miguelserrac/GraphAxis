@@ -1,6 +1,10 @@
 //! Estado del grafo compartido entre la interfaz y el servidor MCP.
 
-use crate::{history::History, jobs::Job};
+use crate::{
+    history::History,
+    jobs::Job,
+    supply::{FlowSummary, Scenario},
+};
 use crossbeam_channel::Sender;
 use graphaxis_algo::{
     community::{CommunityInfo, Method},
@@ -9,7 +13,7 @@ use graphaxis_algo::{
 };
 use graphaxis_core::{
     compare::{self, Comparison},
-    detect::GeoColumns,
+    detect::{GeoColumns, Roles},
     filter,
     io::Mapping,
     project::Source,
@@ -134,7 +138,11 @@ pub struct SharedGraphState {
     /// El lienzo muestra el mapa en lugar del grafo.
     pub map_mode: bool,
     /// Origen y destino para caminos y flujo.
-    pub terminals: (Option<u32>, Option<u32>),
+    pub terminals: (Vec<u32>, Vec<u32>),
+    /// Papel de las columnas en caminos y flujo; las que falten se detectan.
+    pub roles: Roles,
+    pub flow: Option<FlowSummary>,
+    pub scenario: Option<Scenario>,
     pub timeline: Option<Timeline>,
     pub findings: Vec<Finding>,
     pub communities: Option<CommunitySummary>,
@@ -196,7 +204,10 @@ impl Default for SharedGraphState {
             isolated: None,
             geo: GeoColumns::default(),
             map_mode: false,
-            terminals: (None, None),
+            terminals: (Vec::new(), Vec::new()),
+            roles: Roles::default(),
+            flow: None,
+            scenario: None,
             timeline: None,
             findings: Vec::new(),
             communities: None,
@@ -265,7 +276,10 @@ impl SharedGraphState {
         self.isolated = None;
         self.geo = GeoColumns::default();
         self.map_mode = false;
-        self.terminals = (None, None);
+        self.terminals = (Vec::new(), Vec::new());
+        self.roles = Roles::default();
+        self.flow = None;
+        self.scenario = None;
         self.findings.clear();
         self.communities = None;
         self.impact = None;
@@ -334,10 +348,14 @@ impl SharedGraphState {
     }
 
     pub fn set_dropped(&mut self, nodes: &[u32], edges: &[u32]) {
+        let old = self.masks.dropped_nodes.clone();
         self.masks.dropped_nodes =
             BitSet::from_indices(self.masks.filter_nodes.len(), nodes.iter().copied());
         self.masks.dropped_edges =
             BitSet::from_indices(self.masks.filter_edges.len(), edges.iter().copied());
+        if self.masks.dropped_nodes != old {
+            self.scenario = None;
+        }
         if nodes.is_empty() && edges.is_empty() {
             self.impact = None;
         }

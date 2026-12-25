@@ -147,7 +147,7 @@ fn deleting_remaps_everything_and_undo_restores_it() {
     let last = graph(&s).node_count() as u32 - 1;
     s.selection = vec![0, last];
     s.focus.nodes = vec![last, 1];
-    s.terminals = (Some(0), Some(last));
+    s.terminals = (vec![0], vec![last]);
     s.set_dropped(&[last - 1], &[5]);
     s.set_pinned(&[0, last], true);
     s.style.palette = Palette::Ember;
@@ -179,7 +179,7 @@ fn deleting_remaps_everything_and_undo_restores_it() {
     assert_eq!(s.selection, [last - 1]);
     assert_eq!(graph(&s).id(last - 1), id);
     assert_eq!(s.focus.nodes, [last - 1, 0]);
-    assert_eq!(s.terminals, (None, Some(last - 1)));
+    assert_eq!(s.terminals, (vec![], vec![last - 1]));
     assert_eq!(s.masks.dropped_nodes.iter().collect::<Vec<_>>(), [last - 2]);
     assert_eq!(s.pinned.iter().collect::<Vec<_>>(), [last - 1]);
     assert_eq!(s.findings.last().unwrap().nodes, [last - 1, last - 2]);
@@ -196,7 +196,7 @@ fn deleting_remaps_everything_and_undo_restores_it() {
     assert_eq!(s.undo().unwrap().en, "Delete node");
     assert_eq!(content(&s), hash);
     assert_eq!(s.selection, [0, last]);
-    assert_eq!(s.terminals, (Some(0), Some(last)));
+    assert_eq!(s.terminals, (vec![0], vec![last]));
     assert_eq!(s.pinned.iter().collect::<Vec<_>>(), [0, last]);
     assert_eq!(s.findings, findings);
     assert!(s.stale.is_empty(), "los análisis vuelven a ser válidos");

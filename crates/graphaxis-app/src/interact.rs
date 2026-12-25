@@ -742,6 +742,10 @@ impl App {
                     Spot::Empty(w) => w,
                     _ => self.camera.center,
                 };
+                if self.on_map() && matches!(spot, Spot::Empty(_)) {
+                    let text = l.t("Simular caída en un radio…", "Simulate losing a radius…");
+                    item(ui, Icon::Power, text, "", Cmd::ZoneAt(map::coordinates(at)));
+                }
                 item(
                     ui,
                     Icon::Node,

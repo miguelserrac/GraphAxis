@@ -1,6 +1,7 @@
 //! Métricas, caminos, flujo, hallazgos y resiliencia.
 
 use super::*;
+use graphaxis_core::detect::Measure;
 
 pub(super) fn top(g: &Graph, name: &str, k: usize) -> Vec<Value> {
     let Some(c) = g.nodes.data(name) else {
@@ -127,7 +128,11 @@ pub(super) fn shortest(hub: &Hub, a: &Args<'_>, note: &mut String) -> ToolResult
     let job = Job::Path {
         source,
         target,
-        weighted: a.bool("weighted", false),
+        by: if a.bool("weighted", false) {
+            Measure::Weight
+        } else {
+            Measure::Hops
+        },
         k: a.int("k", 1),
     };
     let paths = run(hub, job)?.paths.unwrap_or_default();
@@ -159,16 +164,15 @@ pub(super) fn shortest(hub: &Hub, a: &Args<'_>, note: &mut String) -> ToolResult
 }
 
 pub(super) fn max_flow(hub: &Hub, a: &Args<'_>, note: &mut String) -> ToolResult {
-    let (source, sink) = {
+    {
         let mut s = hub.state.write();
         let g = graph(&s)?;
         let x = node(g, a.str("source").unwrap_or_default())?;
         let y = node(g, a.str("sink").unwrap_or_default())?;
-        s.terminals = (Some(x), Some(y));
-        (x, y)
-    };
-    let out = run(hub, Job::MaxFlow { source, sink })?;
-    let f = out.flow.ok_or("No result")?;
+        s.terminals = (vec![x], vec![y]);
+    }
+    let out = run(hub, Job::MaxFlow)?;
+    let (f, _) = out.flow.ok_or("No result")?;
     *note = format!("{:.2}", f.value);
     let (cut, used) = {
         let s = hub.state.read();
@@ -353,7 +357,7 @@ pub(super) fn removal(hub: &Hub, a: &Args<'_>, note: &mut String) -> ToolResult 
             return Err("Provide node_ids or edge_ids.".into());
         }
         let terminals = match (a.str("source"), a.str("sink")) {
-            (Some(x), Some(y)) => Some((Some(node(g, x)?), Some(node(g, y)?))),
+            (Some(x), Some(y)) => Some((vec![node(g, x)?], vec![node(g, y)?])),
             (None, None) => None,
             _ => return Err("`source` and `sink` must be given together.".into()),
         };

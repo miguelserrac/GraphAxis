@@ -53,6 +53,10 @@ pub enum Cmd {
     Locate(Vec<(u32, LatLon, Precision)>),
     /// Mide la longitud de cada arista.
     Distances,
+    /// Simula la caída de todos los nodos de una zona.
+    DropZone(graphaxis_core::Msg, Vec<u32>),
+    /// Prepara un escenario alrededor de este punto.
+    ZoneAt(LatLon),
     // Edición del grafo.
     Tool(Tool),
     Quick,
@@ -173,7 +177,8 @@ pub struct Forms {
     pub katz: f64,
     pub method: Method,
     pub resolution: f64,
-    pub weighted: bool,
+    pub zone: ZoneForm,
+    pub group: GroupForm,
     pub k: usize,
     pub cycles: CycleParams,
     pub pass: PassThroughParams,
@@ -200,7 +205,8 @@ impl Default for Forms {
             katz: 0.0,
             method: Method::Leiden,
             resolution: 1.0,
-            weighted: false,
+            zone: ZoneForm::default(),
+            group: GroupForm::default(),
             k: 1,
             cycles: CycleParams::default(),
             pass: PassThroughParams::default(),

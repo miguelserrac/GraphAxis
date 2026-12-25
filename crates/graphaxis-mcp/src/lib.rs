@@ -14,6 +14,7 @@ pub mod schema;
 pub mod server;
 pub mod session;
 pub mod state;
+pub mod supply;
 pub mod tools;
 
 pub use config::McpConfig;

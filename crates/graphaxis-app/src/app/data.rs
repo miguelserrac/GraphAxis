@@ -25,7 +25,6 @@ impl App {
         }
         self.done.clear();
         self.paths.clear();
-        self.flow = None;
         self.hover = None;
         self.mapped = None;
         self.active = Default::default();
@@ -37,6 +36,8 @@ impl App {
         self.editing.forget();
         self.forms.links.forget();
         self.forms.places.forget();
+        self.forms.zone.forget();
+        self.forms.group = GroupForm::default();
         self.options.clear();
         self.recalc = Recalc::default();
         // Los avisos del proyecto anterior dejan de tener sentido.

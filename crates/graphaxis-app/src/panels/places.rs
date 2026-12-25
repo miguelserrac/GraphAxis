@@ -81,7 +81,21 @@ impl App {
             });
         }
         if next != used {
-            s.geo = next;
+            // Un texto vacío recuerda que se eligió «Ninguna».
+            let some = |c: &Option<String>, old: &Option<String>, was: &Option<String>| {
+                if c == old {
+                    was.clone()
+                } else {
+                    Some(c.clone().unwrap_or_default())
+                }
+            };
+            s.geo = GeoColumns {
+                lat: some(&next.lat, &used.lat, &s.geo.lat),
+                lon: some(&next.lon, &used.lon, &s.geo.lon),
+                city: some(&next.city, &used.city, &s.geo.city),
+                country: some(&next.country, &used.country, &s.geo.country),
+            };
+            s.dirty = true;
             s.touch();
         }
         let mut count = [0usize; 4];

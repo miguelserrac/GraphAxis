@@ -65,6 +65,7 @@ impl SharedGraphState {
             },
             relations: self.relations.clone(),
             geo: self.geo.clone(),
+            roles: self.roles.clone(),
             map_mode: self.map_mode,
         };
         Some(SaveJob {
@@ -100,6 +101,7 @@ impl SharedGraphState {
         self.stale = p.stale;
         self.relations = p.relations;
         self.geo = p.geo;
+        self.roles = p.roles;
         self.map_mode = p.map_mode;
         self.bookmarks = p.bookmarks;
         if let (Some(c), Some(g)) = (self.community_labels(), &self.graph) {

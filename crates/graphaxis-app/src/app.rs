@@ -16,6 +16,7 @@ use crate::{
         places::PlaceForms,
         relations::RelationForms,
         status::thousands,
+        supply::{GroupForm, ZoneForm},
     },
     scene::{self, Coloring, Legend},
     settings::Settings,
@@ -88,7 +89,7 @@ struct Mapped {
 }
 
 /// Nodos y aristas caídos y extremos del flujo del último impacto pedido.
-type ImpactKey = (Vec<u32>, Vec<u32>, (Option<u32>, Option<u32>));
+type ImpactKey = (Vec<u32>, Vec<u32>, (Vec<u32>, Vec<u32>), Option<String>);
 
 pub struct App {
     pub ctx: Context,
@@ -137,7 +138,6 @@ pub struct App {
     /// Duración del último cálculo correcto de cada algoritmo.
     pub done: HashMap<&'static str, f64>,
     pub paths: Vec<GraphPath>,
-    pub flow: Option<(f64, usize)>,
     pub notices: Vec<Notice>,
     pub forms: Forms,
     pub editing: Editing,
@@ -274,7 +274,6 @@ impl App {
             running: Vec::new(),
             done: HashMap::new(),
             paths: Vec::new(),
-            flow: None,
             notices: Vec::new(),
             forms: Forms::default(),
             editing: Editing::default(),

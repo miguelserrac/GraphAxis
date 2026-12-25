@@ -3,23 +3,28 @@
 //! Un trabajo toma una instantánea barata del estado, calcula sin bloquearlo y
 //! devuelve columnas, hallazgos y resúmenes que se aplican al terminar.
 
-use crate::state::{CommunitySummary, MetricNote, SharedGraphState};
+use crate::{
+    state::{CommunitySummary, MetricNote, SharedGraphState},
+    supply::{FlowSummary, Scenario, Skipped},
+};
 use graphaxis_algo::{
     anomaly::{self, BrokerParams, Cycle, CycleParams, Cycles, PassThroughParams},
     centrality::{self, PageRankParams, SampleParams},
     community::{self, Method},
     connectivity,
     duplicates::{self, DuplicateParams, Duplicates},
-    flow::{self, MaxFlow},
-    paths::{self, Path},
+    flow::{self, Ends, Flow, Rates},
+    paths::{self, Length, Path},
+    regional,
     resilience::{self, Curve, CurveParams, Impact},
     similarity::{self, EvalParams, Evaluation, Metric, Prediction, Vicinity},
     structure::{self, CriticalPath, Forest, Order},
     AlgoError, AlgoResult, Task,
 };
 use graphaxis_core::{
+    detect::{Measure, Roles},
     view::{metric, Finding, FindingKind},
-    BitSet, ColumnData, Graph, Masks,
+    BitSet, ColumnData, Graph, Masks, Msg,
 };
 use std::{collections::HashSet, time::Instant};
 
@@ -56,12 +61,18 @@ pub enum Job {
     Path {
         source: u32,
         target: u32,
-        weighted: bool,
+        by: Measure,
         k: usize,
     },
-    MaxFlow {
-        source: u32,
-        sink: u32,
+    /// Entre los orígenes y destinos del estado.
+    MaxFlow,
+    MinCost {
+        by: Measure,
+    },
+    /// Suministro antes y después de las caídas actuales.
+    Regional {
+        zone: Msg,
+        by: Measure,
     },
     Cycles(CycleParams),
     PassThrough(PassThroughParams),
@@ -115,7 +126,9 @@ impl Job {
             Self::Components => "components",
             Self::Critical => "critical",
             Self::Path { .. } => "path",
-            Self::MaxFlow { .. } => "maxflow",
+            Self::MaxFlow => "maxflow",
+            Self::MinCost { .. } => "mincost",
+            Self::Regional { .. } => "regional",
             Self::Cycles(_) => "cycles",
             Self::PassThrough(_) => "pass",
             Self::Brokers(_) => "brokers",
@@ -142,7 +155,9 @@ pub struct JobInput {
     pub masks: Masks,
     pub revision: u64,
     pub seed: u64,
-    pub terminals: (Option<u32>, Option<u32>),
+    pub terminals: (Vec<u32>, Vec<u32>),
+    /// Columnas de coste, capacidad, oferta y demanda en uso.
+    pub roles: Roles,
     pub communities: Option<Vec<i64>>,
     /// Pares que ya se han descartado como enlace.
     pub discarded: HashSet<(u32, u32)>,
@@ -157,7 +172,8 @@ impl JobInput {
             masks: s.masks.clone(),
             revision: s.graph_revision,
             seed: s.seed,
-            terminals: s.terminals,
+            terminals: s.terminals.clone(),
+            roles: s.supply_roles(),
             communities: s.community_labels(),
             discarded: s.relations.discarded.iter().copied().collect(),
             distinct: s.relations.distinct.iter().copied().collect(),
@@ -176,7 +192,10 @@ pub struct JobOutput {
     pub impact: Option<Impact>,
     pub curves: Option<Vec<Curve>>,
     pub paths: Option<Vec<Path>>,
-    pub flow: Option<MaxFlow>,
+    pub flow: Option<(Flow, FlowSummary)>,
+    pub scenario: Option<Scenario>,
+    /// Lo que no participa porque le falta un dato.
+    pub skipped: Skipped,
     pub structure: Option<Structure>,
     pub links: Option<Prediction>,
     pub evaluation: Option<Evaluation>,
@@ -344,27 +363,50 @@ pub fn execute(job: &Job, input: &JobInput, task: &Task) -> AlgoResult<JobOutput
         Job::Path {
             source,
             target,
-            weighted,
+            by,
             k,
         } => {
+            let values = input.measured(*by)?;
+            let length = values.as_deref().map_or(Length::Hops, Length::Values);
+            o.skipped.edges = input.without_data(&v, &[values.as_deref()]);
             o.paths = Some(if *k <= 1 {
-                paths::shortest_path(&v, *source, *target, *weighted)?
+                paths::shortest_path(&v, *source, *target, length)?
                     .into_iter()
                     .collect()
             } else {
-                paths::k_shortest_paths(&v, *source, *target, *k, *weighted, task)?
+                paths::k_shortest_paths(&v, *source, *target, *k, length, task)?
             });
         }
-        Job::MaxFlow { source, sink } => {
-            let f = flow::max_flow(&v, *source, *sink, task)?;
+        Job::MaxFlow | Job::MinCost { .. } => {
+            let (ends, nodes) = input.ends()?;
+            let capacity = input.capacity();
+            let by = match job {
+                Job::MinCost { by } => Some(*by),
+                _ => None,
+            };
+            let cost = by.map(|m| input.measured(m)).transpose()?.flatten();
+            let rates = Rates {
+                capacity: capacity.as_deref(),
+                cost: cost.as_deref(),
+            };
+            o.skipped = Skipped {
+                nodes,
+                edges: input.without_data(&v, &[rates.capacity, rates.cost]),
+            };
+            let f = if by.is_some() {
+                flow::min_cost_flow(&v, &ends, rates, task)?
+            } else {
+                flow::max_flow(&v, &ends, rates.capacity, task)?
+            };
+            let ends = ends.active(&v);
             let cut = BitSet::from_indices(v.m(), f.min_cut.iter().copied());
-            let mut ends: Vec<u32> = f
+            let mut cut_ends: Vec<u32> = f
                 .min_cut
                 .iter()
                 .flat_map(|&e| [topo.edge_sources[e as usize], topo.edge_targets[e as usize]])
                 .collect();
-            ends.sort_unstable();
-            ends.dedup();
+            cut_ends.sort_unstable();
+            cut_ends.dedup();
             let finding = (!f.min_cut.is_empty()).then(|| Finding {
                 kind: FindingKind::MinCut,
                 score: f.value,
@@ -372,16 +414,52 @@ pub fn execute(job: &Job, input: &JobInput, task: &Task) -> AlgoResult<JobOutput
                     ("total_flow".into(), f.value),
                     ("length".into(), f.min_cut.len() as f64),
                 ],
-                nodes: ends,
+                nodes: cut_ends,
                 edges: f.min_cut.clone(),
                 pinned: false,
             });
             o.findings = Some((vec![FindingKind::MinCut], finding.into_iter().collect()));
+            let full = BitSet::from_indices(v.m(), f.saturated.iter().copied());
             o.edge_columns = vec![
                 (metric::FLOW, ColumnData::Float64(f.edge_flow.clone())),
                 (metric::MIN_CUT, ColumnData::Bool(cut)),
+                (metric::SATURATED, ColumnData::Bool(full)),
             ];
-            o.flow = Some(f);
+            let summary = FlowSummary::new(&f, by, &ends, o.skipped);
+            o.flow = Some((f, summary));
+        }
+        Job::Regional { zone, by } => {
+            let mut base = input.masks.clone();
+            base.dropped_nodes.clear();
+            base.dropped_edges.clear();
+            let before = base.view(topo);
+            // Sin oferta ni demanda queda al menos la conectividad.
+            let chosen = !input.terminals.0.is_empty() || !input.terminals.1.is_empty();
+            let auto = input.roles.supply.is_some() && input.roles.demand.is_some();
+            let supply = chosen || auto;
+            let (ends, nodes) = if supply {
+                input.ends()?
+            } else {
+                Default::default()
+            };
+            let capacity = input.capacity();
+            let unit = || vec![1.0; before.m()];
+            let cost = input.measured(*by)?.unwrap_or_else(unit);
+            let rates = Rates {
+                capacity: capacity.as_deref(),
+                cost: Some(&cost),
+            };
+            o.skipped = Skipped {
+                nodes,
+                edges: input.without_data(&before, &[rates.capacity, rates.cost]),
+            };
+            o.scenario = Some(Scenario {
+                zone: zone.clone(),
+                by: *by,
+                supply,
+                result: regional::regional(&before, &v, &ends, rates, task)?,
+                skipped: o.skipped,
+            });
         }
         Job::Cycles(p) => {
             let c = anomaly::cycles(&v, *p, task)?;
@@ -435,8 +513,17 @@ pub fn execute(job: &Job, input: &JobInput, task: &Task) -> AlgoResult<JobOutput
             let mut base = input.masks.clone();
             base.dropped_nodes.clear();
             base.dropped_edges.clear();
-            let terminals = input.terminals.0.zip(input.terminals.1);
-            o.impact = Some(resilience::impact(&base.view(topo), &v, terminals, task)?);
+            // Los límites de oferta no vienen al caso: se mide cuánto cabe.
+            let (a, b) = &input.terminals;
+            let ends = Ends::unlimited(a, b);
+            let capacity = input.capacity();
+            o.impact = Some(resilience::impact(
+                &base.view(topo),
+                &v,
+                ends.is_open().then_some(&ends),
+                capacity.as_deref(),
+                task,
+            )?);
         }
         Job::Percolation(p) => {
             let p = CurveParams {
@@ -506,8 +593,8 @@ pub fn apply(s: &mut SharedGraphState, job: &Job, o: &JobOutput) -> bool {
     if o.revision != s.graph_revision {
         return false;
     }
-    // Los extremos de caminos y flujos dependen de la numeración de nodos.
-    if !matches!(job, Job::Path { .. } | Job::MaxFlow { .. } | Job::Impact) {
+    // Los extremos de un camino dependen de la numeración de nodos.
+    if !matches!(job, Job::Path { .. } | Job::Regional { .. } | Job::Impact) {
         s.last_jobs.insert(job.key(), job.clone());
     }
     for (name, _) in o.node_columns.iter().chain(&o.edge_columns) {
@@ -544,6 +631,12 @@ pub fn apply(s: &mut SharedGraphState, job: &Job, o: &JobOutput) -> bool {
     }
     if let Some(i) = &o.impact {
         s.impact = s.has_drops().then(|| i.clone());
+    }
+    if let Some((_, f)) = &o.flow {
+        s.flow = Some(f.clone());
+    }
+    if let Some(x) = &o.scenario {
+        s.scenario = s.has_drops().then(|| x.clone());
     }
     if let Some(c) = &o.curves {
         s.curves.clone_from(c);

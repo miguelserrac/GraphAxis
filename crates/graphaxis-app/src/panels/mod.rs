@@ -6,6 +6,7 @@ pub mod left;
 pub mod places;
 pub mod relations;
 pub mod status;
+pub mod supply;
 pub mod top;
 
 use crate::{app::App, theme::Tokens};

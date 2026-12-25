@@ -163,10 +163,17 @@ pub fn name_of(key: &str, l: graphaxis_core::view::Lang) -> String {
         Job::Path {
             source: 0,
             target: 0,
-            weighted: false,
+            by: Default::default(),
             k: 1,
         },
-        Job::MaxFlow { source: 0, sink: 0 },
+        Job::MaxFlow,
+        Job::MinCost {
+            by: Default::default(),
+        },
+        Job::Regional {
+            zone: Default::default(),
+            by: Default::default(),
+        },
         Job::Cycles(Default::default()),
         Job::PassThrough(Default::default()),
         Job::Brokers(Default::default()),

@@ -142,7 +142,12 @@ impl App {
                 (true, l.t("Origen", "Source")),
                 (false, l.t("Destino", "Target")),
             ] {
-                let on = if first { s.terminals.0 } else { s.terminals.1 } == Some(u);
+                let on = if first {
+                    &s.terminals.0
+                } else {
+                    &s.terminals.1
+                }
+                .contains(&u);
                 let hint = if first {
                     l.t("Fijar como origen", "Set as source")
                 } else {
@@ -611,6 +616,7 @@ impl App {
         }
         let l = self.lang();
         let t = Tokens::of(ui);
+        self.scenario_card(ui, s, g);
         section(ui, l.t("Impacto de la simulación", "Simulation impact"));
         if self.progress_row(ui, "impact", l.t("Calculando impacto", "Computing impact")) {
             return;

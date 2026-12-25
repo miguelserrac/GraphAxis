@@ -10,6 +10,7 @@ pub mod projection;
 mod reader;
 pub mod resolve;
 pub mod world;
+pub mod zones;
 
 pub use columns::{locate, precision};
 pub use distance::{arc, haversine_km};

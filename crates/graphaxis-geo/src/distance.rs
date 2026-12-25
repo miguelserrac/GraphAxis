@@ -178,3 +178,25 @@ fn split(points: &[[f64; 2]]) -> Vec<Vec<[f32; 2]>> {
     }
     parts
 }
+
+/// Contorno cerrado de los puntos que están a `km` del centro.
+pub fn circle(center: LatLon, km: f64, steps: usize) -> Vec<LatLon> {
+    let (lat, lon, d) = (
+        center.lat.to_radians(),
+        center.lon.to_radians(),
+        km / EARTH_KM,
+    );
+    (0..=steps)
+        .map(|i| {
+            let turn = i as f64 / steps as f64 * std::f64::consts::TAU;
+            let s = (lat.sin() * d.cos() + lat.cos() * d.sin() * turn.cos()).clamp(-1.0, 1.0);
+            let y = turn.sin() * d.sin() * lat.cos();
+            let x = d.cos() - lat.sin() * s;
+            let lon = (lon + y.atan2(x)).to_degrees();
+            LatLon {
+                lat: s.asin().to_degrees(),
+                lon: (lon + 540.0).rem_euclid(360.0) - 180.0,
+            }
+        })
+        .collect()
+}

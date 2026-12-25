@@ -2,7 +2,7 @@ use crate::view::Lang;
 use thiserror::Error;
 
 /// Mensaje en los dos idiomas de la aplicación.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Msg {
     pub es: String,
     pub en: String,

@@ -176,8 +176,15 @@ impl App {
                     self.notify(self.t("Ese nodo no tiene ubicación", "That node has no location"));
                 }
             }
-            Cmd::SetSource => s.terminals.0 = s.selection.first().copied().or(s.terminals.0),
-            Cmd::SetTarget => s.terminals.1 = s.selection.first().copied().or(s.terminals.1),
+            Cmd::SetSource | Cmd::SetTarget if s.selection.is_empty() => {}
+            Cmd::SetSource => s.set_ends(true, s.selection.clone()),
+            Cmd::SetTarget => s.set_ends(false, s.selection.clone()),
+            Cmd::ZoneAt(p) => {
+                self.forms.zone.by_radius = true;
+                self.forms.zone.center = Some(p);
+                self.left_tab = LeftTab::Audit;
+            }
+            Cmd::DropZone(zone, nodes) => self.drop_zone(s, zone, nodes),
             c @ (Cmd::Similar(_)
             | Cmd::AcceptLinks(_)
             | Cmd::DiscardLinks(_)

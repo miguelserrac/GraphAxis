@@ -6,6 +6,7 @@
 use crate::{
     jobs::Job,
     state::{CommunitySummary, Focus, MetricNote, SharedGraphState},
+    supply::{FlowSummary, Scenario},
 };
 use graphaxis_algo::{
     anomaly::{BrokerParams, CycleParams, PassThroughParams},
@@ -63,7 +64,9 @@ struct Analysis {
     stale: Stale,
     relations: Relations,
     evaluation: Option<Evaluation>,
-    terminals: (Option<u32>, Option<u32>),
+    terminals: (Vec<u32>, Vec<u32>),
+    flow: Option<FlowSummary>,
+    scenario: Option<Scenario>,
 }
 
 struct DataStep {
@@ -224,7 +227,9 @@ impl SharedGraphState {
             stale: self.stale.clone(),
             relations: self.relations.clone(),
             evaluation: self.evaluation.clone(),
-            terminals: self.terminals,
+            terminals: self.terminals.clone(),
+            flow: self.flow.clone(),
+            scenario: self.scenario.clone(),
         }
     }
 
@@ -248,6 +253,8 @@ impl SharedGraphState {
         self.relations = a.relations;
         self.evaluation = a.evaluation;
         self.terminals = a.terminals;
+        self.flow = a.flow;
+        self.scenario = a.scenario;
     }
 
     /// Los resultados calculados han cambiado: el historial ya no puede
@@ -421,7 +428,18 @@ impl SharedGraphState {
             nodes: follow(&self.focus.nodes, &nf),
             edges: follow(&self.focus.edges, &ef),
         };
-        self.terminals = (one(self.terminals.0, &nf), one(self.terminals.1, &nf));
+        self.terminals = (
+            follow(&self.terminals.0, &nf),
+            follow(&self.terminals.1, &nf),
+        );
+        let supply = structural || self.supply_changed(&graph);
+        if supply {
+            self.scenario = None;
+            self.flow = None;
+        }
+        if supply && !structural {
+            self.stale_flow(&graph);
+        }
         let dropped: (Vec<u32>, Vec<u32>) = (
             self.masks.dropped_nodes.iter().collect(),
             self.masks.dropped_edges.iter().collect(),
@@ -481,6 +499,19 @@ impl SharedGraphState {
         }
     }
 
+    /// Solo el flujo depende de las columnas de coste, capacidad y demanda.
+    fn stale_flow(&mut self, g: &Graph) {
+        for m in [metric::FLOW, metric::MIN_CUT, metric::SATURATED] {
+            if g.edges.data(m).is_some() {
+                self.stale.metrics.insert(m.to_owned());
+            }
+        }
+        let cut = FindingKind::MinCut;
+        if self.findings.iter().any(|f| f.kind == cut) && !self.stale.findings.contains(&cut) {
+            self.stale.findings.push(cut);
+        }
+    }
+
     /// Marca como desactualizado todo lo calculado sobre el grafo anterior.
     fn mark_stale(&mut self, g: &Graph) {
         let s = &mut self.stale;
@@ -522,6 +553,11 @@ impl SharedGraphState {
         }
         if let Some(c) = &mut style.width_by {
             *c = now(On::Edges, c);
+        }
+        for (edges, c) in self.roles.columns_mut() {
+            if let Some(c) = c.as_mut().filter(|c| !c.is_empty()) {
+                *c = now(On::edges(edges), c);
+            }
         }
         let geo = &mut self.geo;
         for c in [&mut geo.lat, &mut geo.lon, &mut geo.city, &mut geo.country]
@@ -679,8 +715,8 @@ impl SharedGraphState {
                 }
                 FindingKind::Articulation | FindingKind::Bridge => add(Job::Critical),
                 FindingKind::MinCut => {
-                    if let (Some(source), Some(sink)) = self.terminals {
-                        add(Job::MaxFlow { source, sink });
+                    if self.can_flow() {
+                        add(Job::MaxFlow);
                     }
                 }
             }
@@ -730,10 +766,17 @@ impl SharedGraphState {
             metric::PASS_THROUGH => Job::PassThrough(PassThroughParams::default()),
             metric::OUTLIER => Job::Outliers { threshold: 3.5 },
             metric::FLOW | metric::MIN_CUT => {
-                let (Some(source), Some(sink)) = self.terminals else {
+                if !self.can_flow() {
                     return None;
-                };
-                Job::MaxFlow { source, sink }
+                }
+                Job::MaxFlow
+            }
+            metric::SATURATED => {
+                if !self.can_flow() {
+                    return None;
+                }
+                let by = self.supply_roles().measure;
+                Job::MinCost { by }
             }
             _ => return None,
         })

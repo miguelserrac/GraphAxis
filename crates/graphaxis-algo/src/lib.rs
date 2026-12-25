@@ -11,10 +11,12 @@ pub mod connectivity;
 pub mod duplicates;
 pub mod flow;
 pub mod paths;
+pub mod regional;
 pub mod report;
 pub mod resilience;
 pub mod similarity;
 mod simple;
+mod simplex;
 pub mod structure;
 pub mod task;
 

@@ -30,6 +30,7 @@ pub mod metric {
     pub const BRIDGE: &str = "bridge";
     pub const FLOW: &str = "flow";
     pub const MIN_CUT: &str = "min_cut";
+    pub const SATURATED: &str = "saturated";
     pub const EDGE_OUTLIER: &str = "outlier_z";
     pub const EIGENVECTOR: &str = "eigenvector";
     pub const KATZ: &str = "katz";
@@ -39,7 +40,7 @@ pub mod metric {
     pub const FOREST_MAX: &str = "max_spanning_forest";
 
     /// Nombres que escriben los algoritmos y no puede usar una columna propia.
-    const ALL: [&str; 30] = [
+    const ALL: [&str; 31] = [
         DEGREE,
         IN_DEGREE,
         OUT_DEGREE,
@@ -64,6 +65,7 @@ pub mod metric {
         BRIDGE,
         FLOW,
         MIN_CUT,
+        SATURATED,
         EIGENVECTOR,
         KATZ,
         TOPO_ORDER,
@@ -86,6 +88,7 @@ pub mod metric {
                 | ARTICULATION
                 | BRIDGE
                 | MIN_CUT
+                | SATURATED
                 | CRITICAL
                 | FOREST
                 | FOREST_MAX

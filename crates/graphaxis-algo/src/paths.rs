@@ -11,8 +11,27 @@ use std::{
 pub struct Path {
     pub nodes: Vec<u32>,
     pub edges: Vec<u32>,
-    /// Suma de pesos, o número de saltos si es no ponderado.
+    /// Suma de lo que mide cada arista.
     pub cost: f64,
+}
+
+/// Qué se suma a lo largo de un camino.
+#[derive(Clone, Copy, Debug)]
+pub enum Length<'a> {
+    Hops,
+    Weight,
+    /// Un valor por arista; donde no hay dato (`NaN`), la arista no se usa.
+    Values(&'a [f64]),
+}
+
+impl Length<'_> {
+    fn of(self, v: &GraphView<'_>, e: u32) -> f64 {
+        match self {
+            Self::Hops => 1.0,
+            Self::Weight => v.weight(e),
+            Self::Values(x) => x[e as usize],
+        }
+    }
 }
 
 #[derive(PartialEq)]
@@ -31,7 +50,7 @@ impl PartialOrd for Item {
     }
 }
 
-fn check(v: &GraphView<'_>, s: u32, t: u32, weighted: bool) -> AlgoResult<()> {
+fn check(v: &GraphView<'_>, s: u32, t: u32, length: Length<'_>) -> AlgoResult<()> {
     for u in [s, t] {
         if u as usize >= v.n() || !v.nodes.get(u) {
             return invalid(
@@ -40,28 +59,28 @@ fn check(v: &GraphView<'_>, s: u32, t: u32, weighted: bool) -> AlgoResult<()> {
             );
         }
     }
-    if weighted && v.edges.iter().any(|e| v.weight(e) < 0.0) {
+    if v.edges.iter().any(|e| length.of(v, e) < 0.0) {
         return invalid(
-            "Dijkstra requiere pesos no negativos",
-            "Dijkstra requires non-negative weights",
+            "El camino mínimo requiere valores no negativos",
+            "The shortest path requires non-negative values",
         );
     }
     Ok(())
 }
 
-/// Camino mínimo: BFS si `weighted` es falso, Dijkstra en caso contrario.
+/// Camino mínimo: BFS si se cuentan saltos, Dijkstra en caso contrario.
 pub fn shortest_path(
     v: &GraphView<'_>,
     s: u32,
     t: u32,
-    weighted: bool,
+    length: Length<'_>,
 ) -> AlgoResult<Option<Path>> {
-    check(v, s, t, weighted)?;
+    check(v, s, t, length)?;
     Ok(search(
         v,
         s,
         t,
-        weighted,
+        length,
         &HashSet::new(),
         &BitSet::new(v.n()),
     ))
@@ -71,7 +90,7 @@ fn search(
     v: &GraphView<'_>,
     s: u32,
     t: u32,
-    weighted: bool,
+    length: Length<'_>,
     banned_edges: &HashSet<u32>,
     banned_nodes: &BitSet,
 ) -> Option<Path> {
@@ -80,7 +99,7 @@ fn search(
     let mut parent = vec![(NONE, NONE); v.n()];
     dist[s as usize] = 0.0;
     let usable = |w: u32, e: u32| !banned_nodes.get(w) && !banned_edges.contains(&e);
-    if weighted {
+    if !matches!(length, Length::Hops) {
         let mut heap = BinaryHeap::from([Item(0.0, s)]);
         while let Some(Item(d, u)) = heap.pop() {
             if u == t {
@@ -90,7 +109,8 @@ fn search(
                 continue;
             }
             for (w, e) in v.succ(u) {
-                let nd = d + v.weight(e);
+                let nd = d + length.of(v, e);
+                // Con un `NaN` la comparación es falsa y la arista se descarta.
                 if nd < dist[w as usize] && usable(w, e) {
                     dist[w as usize] = nd;
                     parent[w as usize] = (u, e);
@@ -138,19 +158,13 @@ pub fn k_shortest_paths(
     s: u32,
     t: u32,
     k: usize,
-    weighted: bool,
+    length: Length<'_>,
     task: &Task,
 ) -> AlgoResult<Vec<Path>> {
-    check(v, s, t, weighted)?;
-    let cost_of = |edges: &[u32]| -> f64 {
-        if weighted {
-            edges.iter().map(|&e| v.weight(e)).sum()
-        } else {
-            edges.len() as f64
-        }
-    };
+    check(v, s, t, length)?;
+    let cost_of = |edges: &[u32]| -> f64 { edges.iter().map(|&e| length.of(v, e)).sum() };
     let mut found: Vec<Path> = Vec::new();
-    let Some(first) = search(v, s, t, weighted, &HashSet::new(), &BitSet::new(v.n())) else {
+    let Some(first) = search(v, s, t, length, &HashSet::new(), &BitSet::new(v.n())) else {
         return Ok(found);
     };
     found.push(first);
@@ -170,7 +184,7 @@ pub fn k_shortest_paths(
                 }
             }
             let blocked = BitSet::from_indices(v.n(), last.nodes[..i].iter().copied());
-            if let Some(tail) = search(v, spur, t, weighted, &banned, &blocked) {
+            if let Some(tail) = search(v, spur, t, length, &banned, &blocked) {
                 let edges = [root, &tail.edges].concat();
                 let nodes = [&last.nodes[..i], &tail.nodes].concat();
                 let p = Path {

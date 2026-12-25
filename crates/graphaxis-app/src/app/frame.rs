@@ -150,7 +150,6 @@ impl App {
             r.task.cancel();
         }
         self.paths.clear();
-        self.flow = None;
         self.hover = None;
         self.mapped = None;
         self.editing.forget();
@@ -240,7 +239,8 @@ impl App {
             let k = (
                 s.masks.dropped_nodes.iter().collect(),
                 s.masks.dropped_edges.iter().collect(),
-                s.terminals,
+                s.terminals.clone(),
+                s.supply_roles().capacity,
             );
             if k != self.impact_key && !self.is_running("impact") {
                 self.impact_key = k;

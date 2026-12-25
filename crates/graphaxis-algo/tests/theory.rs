@@ -5,7 +5,7 @@ use graphaxis_algo::{
     centrality::*,
     community::{self, Method, Params},
     connectivity::*,
-    flow::max_flow,
+    flow::{max_flow, Ends},
     paths::*,
     report,
     resilience::*,
@@ -316,16 +316,28 @@ fn dinic_on_textbook_networks() {
         ],
     );
     let v = GraphView::full(&t);
-    let f = max_flow(&v, 0, 5, &Task::default()).unwrap();
+    let f = max_flow(&v, &Ends::pair(0, 5), None, &Task::default()).unwrap();
     near(f.value, 23.0, 1e-9);
     let cut: f64 = f.min_cut.iter().map(|&e| v.weight(e)).sum();
     near(cut, 23.0, 1e-9);
     assert_eq!(f.min_cut, vec![4, 7, 9]);
     // Rombo con atajo: necesita el arco residual.
     let t = unit(4, true, &[(0, 1), (0, 2), (1, 2), (1, 3), (2, 3)]);
-    let f = max_flow(&GraphView::full(&t), 0, 3, &Task::default()).unwrap();
+    let f = max_flow(
+        &GraphView::full(&t),
+        &Ends::pair(0, 3),
+        None,
+        &Task::default(),
+    )
+    .unwrap();
     near(f.value, 2.0, 1e-9);
-    assert!(max_flow(&GraphView::full(&t), 0, 0, &Task::default()).is_err());
+    assert!(max_flow(
+        &GraphView::full(&t),
+        &Ends::pair(0, 0),
+        None,
+        &Task::default()
+    )
+    .is_err());
 }
 
 #[test]
@@ -345,7 +357,7 @@ fn max_flow_equals_min_cut_and_conserves_flow() {
             .collect();
         let t = Topology::from_edges(n, directed, &e);
         let v = GraphView::full(&t);
-        let f = max_flow(&v, 0, 11, &Task::default()).unwrap();
+        let f = max_flow(&v, &Ends::pair(0, 11), None, &Task::default()).unwrap();
         let cut: f64 = f.min_cut.iter().map(|&e| v.weight(e)).sum();
         near(cut, f.value, 1e-6);
         let mut net = vec![0.0; n];
@@ -432,7 +444,7 @@ fn critical_points_match_brute_force() {
         for u in 0..n as u32 {
             let mut w = v.clone();
             w.drop_node(u);
-            let i = impact(&v, &w, None, &Task::default()).unwrap();
+            let i = impact(&v, &w, None, None, &Task::default()).unwrap();
             assert_eq!(
                 c.articulation.contains(&u),
                 i.new_components > 0,
@@ -610,18 +622,18 @@ fn paths_bfs_dijkstra_and_yen() {
         ],
     );
     let v = GraphView::full(&t);
-    let hops = shortest_path(&v, 0, 4, false).unwrap().unwrap();
+    let hops = shortest_path(&v, 0, 4, Length::Hops).unwrap().unwrap();
     assert_eq!((hops.nodes, hops.cost), (vec![0, 1, 4], 2.0));
-    let cost = shortest_path(&v, 0, 4, true).unwrap().unwrap();
+    let cost = shortest_path(&v, 0, 4, Length::Weight).unwrap().unwrap();
     assert_eq!((cost.nodes, cost.cost), (vec![0, 2, 3, 4], 6.0));
-    assert_eq!(shortest_path(&v, 4, 0, true).unwrap(), None);
-    let k = k_shortest_paths(&v, 0, 4, 9, true, &Task::default()).unwrap();
+    assert_eq!(shortest_path(&v, 4, 0, Length::Weight).unwrap(), None);
+    let k = k_shortest_paths(&v, 0, 4, 9, Length::Weight, &Task::default()).unwrap();
     assert_eq!(
         k.iter().map(|p| p.cost).collect::<Vec<_>>(),
         vec![6.0, 7.0, 11.0]
     );
     let neg = Topology::from_edges(2, true, &[(0, 1, -1.0)]);
-    assert!(shortest_path(&GraphView::full(&neg), 0, 1, true).is_err());
+    assert!(shortest_path(&GraphView::full(&neg), 0, 1, Length::Weight).is_err());
 }
 
 #[test]
@@ -700,7 +712,14 @@ fn impact_reports_exact_deltas() {
     let mut m = Masks::all(7, 8);
     let before = m.view(&t);
     m.dropped_nodes.insert(6);
-    let i = impact(&before, &m.view(&t), Some((2, 3)), &Task::default()).unwrap();
+    let i = impact(
+        &before,
+        &m.view(&t),
+        Some(&Ends::pair(2, 3)),
+        None,
+        &Task::default(),
+    )
+    .unwrap();
     assert_eq!((i.lcc_before, i.lcc_after, i.new_components), (7, 3, 1));
     assert_eq!(i.blast_radius.len(), 3);
     assert_eq!((i.flow_before, i.flow_after), (Some(4.0), Some(0.0)));
@@ -778,7 +797,7 @@ fn reports_include_every_section() {
     let curves = percolation(&v, &CurveParams::default(), &task).unwrap();
     let mut w = v.clone();
     w.drop_node(0);
-    let imp = impact(&v, &w, None, &task).unwrap();
+    let imp = impact(&v, &w, None, None, &task).unwrap();
     let findings = anomaly::cycle_findings(&cyc);
     for (lang, word) in [
         (Lang::Es, "Curva de percolación"),

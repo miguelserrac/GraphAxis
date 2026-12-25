@@ -987,67 +987,7 @@ impl App {
             }
         }
 
-        section(ui, l.t("Origen y destino", "Source and target"));
-        self.terminals(ui, s);
-        ui.horizontal(|ui| {
-            widgets::check(
-                ui,
-                &mut self.forms.weighted,
-                l.t("Usar pesos", "Use weights"),
-            );
-            ui.add_space(6.0);
-            ui.label(RichText::new(l.t("Alternativas", "Alternatives")).color(t.text2));
-            ui.add(DragValue::new(&mut self.forms.k).range(1..=20));
-        });
-        let ends = s.terminals.0.zip(s.terminals.1);
-        ui.add_enabled_ui(ends.is_some(), |ui| {
-            let (source, target) = ends.unwrap_or((0, 0));
-            let job = Job::Path {
-                source,
-                target,
-                weighted: self.forms.weighted,
-                k: self.forms.k,
-            };
-            self.big_button(ui, s, job, l.t("Camino más corto", "Shortest path"));
-            self.big_button(
-                ui,
-                s,
-                Job::MaxFlow {
-                    source,
-                    sink: target,
-                },
-                l.t("Flujo máximo y corte", "Max flow and cut"),
-            );
-        });
-        if let Some((f, cut)) = self.flow {
-            kv(ui, l.t("Flujo máximo", "Maximum flow"), &fmt_num(f));
-            kv(
-                ui,
-                l.t("Aristas del corte mínimo", "Min-cut edges"),
-                &cut.to_string(),
-            );
-        }
-        let mut open = None;
-        for (i, p) in self.paths.iter().enumerate() {
-            let text = format!(
-                "{} {} · {} {}",
-                p.edges.len(),
-                l.t("saltos", "hops"),
-                l.t("coste", "cost"),
-                fmt_num(p.cost)
-            );
-            if Btn::new(&text)
-                .full()
-                .hint(l.t("Mostrar este camino", "Show this path"))
-                .show(ui)
-                .clicked()
-            {
-                open = Some(i);
-            }
-        }
-        if let Some(i) = open {
-            self.show_path(s, i);
-        }
+        self.supply_section(ui, s);
     }
 
     /// Botón principal que se sustituye por el progreso mientras calcula.
@@ -1069,59 +1009,6 @@ impl App {
         }
         if b.show(ui).clicked() {
             self.run(s, job);
-        }
-    }
-
-    fn terminals(&mut self, ui: &mut Ui, s: &mut SharedGraphState) {
-        let l = self.lang();
-        let t = Tokens::of(ui);
-        let sel = s.selection.first().copied();
-        for (first, label) in [
-            (true, l.t("Origen", "Source")),
-            (false, l.t("Destino", "Target")),
-        ] {
-            let cur = if first { s.terminals.0 } else { s.terminals.1 };
-            ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(vec2(50.0, 24.0), egui::Sense::hover());
-                ui.painter().text(
-                    r.left_center(),
-                    egui::Align2::LEFT_CENTER,
-                    label,
-                    egui::FontId::proportional(12.5),
-                    t.text2,
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add_enabled_ui(sel.is_some(), |ui| {
-                        if Btn::icon(Icon::Target)
-                            .kind(Kind::Normal)
-                            .hint(l.t("Usar el nodo seleccionado", "Use the selected node"))
-                            .show(ui)
-                            .clicked()
-                        {
-                            self.exec(
-                                s,
-                                if first {
-                                    Cmd::SetSource
-                                } else {
-                                    Cmd::SetTarget
-                                },
-                            );
-                        }
-                    });
-                    let name = match (cur, &s.graph) {
-                        (Some(u), Some(g)) => g.label(u).to_owned(),
-                        _ => l.t("Elegir…", "Choose…").to_owned(),
-                    };
-                    if Btn::new(&name)
-                        .full()
-                        .hint(l.t("Buscar un nodo", "Search a node"))
-                        .show(ui)
-                        .clicked()
-                    {
-                        self.palette.pick_terminal(first);
-                    }
-                });
-            });
         }
     }
 
@@ -1260,6 +1147,8 @@ impl App {
         {
             self.exec(s, Cmd::RestoreDrops);
         }
+
+        self.zone_section(ui, s);
 
         section(ui, l.t("Curva de percolación", "Percolation curve"));
         card(ui, |ui| {

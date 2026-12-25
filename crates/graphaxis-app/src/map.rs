@@ -737,6 +737,7 @@ impl App {
     /// Contadores de los grupos y atribución del mapa base.
     pub fn paint_map(&self, p: &Painter, rect: Rect, t: &Tokens) {
         let Some(m) = &self.map else { return };
+        self.paint_zone(p, rect, t);
         let mut left = MAX_BADGES;
         for x in &self.scene.nodes {
             let n = m.geometry.count[x.id as usize];

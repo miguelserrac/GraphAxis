@@ -130,20 +130,26 @@ impl App {
                     self.show_path(s, 0);
                 }
             }
-            Job::MaxFlow { source, sink } => {
-                if let Some(f) = &out.flow {
-                    self.flow = Some((f.value, f.min_cut.len()));
+            Job::MaxFlow | Job::MinCost { .. } => {
+                if let Some((f, _)) = &out.flow {
                     let edges: Vec<u32> = (0..f.edge_flow.len() as u32)
                         .filter(|&e| f.edge_flow[e as usize] != 0.0)
                         .collect();
                     if edges.is_empty() {
                         self.notify(l.t(
-                            "Flujo máximo 0: el destino no es alcanzable",
-                            "Maximum flow 0: the target is unreachable",
+                            "Flujo 0: ningún destino es alcanzable",
+                            "Flow 0: no target is reachable",
                         ));
                     } else {
-                        self.focus(s, vec![*source, *sink], edges);
-                        self.notify(format!("{name}: {}", fmt_num(f.value)));
+                        let ends = f.sent.iter().chain(&f.received);
+                        let ends = ends.filter(|x| x.1 > 0.0).map(|x| x.0).collect();
+                        self.focus(s, ends, edges);
+                        let mut t = format!("{name}: {}", fmt_num(f.value));
+                        if let Some(c) = f.cost {
+                            let c = fmt_num(c);
+                            t.push_str(&format!(" · {} {c}", l.t("total", "total")));
+                        }
+                        self.notify(t);
                     }
                 }
             }
@@ -168,6 +174,17 @@ impl App {
                 }
             }
             Job::Impact => {}
+            Job::Regional { zone, .. } => {
+                self.settings.inspector_open = true;
+                if let Some(x) = out.scenario.filter(|x| x.supply) {
+                    self.notify(format!(
+                        "{} · {}: {}",
+                        zone.get(l),
+                        l.t("deja de atenderse", "no longer served"),
+                        fmt_num(x.result.lost())
+                    ));
+                }
+            }
             Job::Links { .. } => {
                 self.forms.links.picked.clear();
                 if out.total == 0 {

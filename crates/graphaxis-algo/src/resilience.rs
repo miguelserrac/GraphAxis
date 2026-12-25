@@ -3,7 +3,7 @@
 use crate::{
     centrality::{betweenness, pagerank, PageRankParams, SampleParams},
     connectivity::{critical_points, weak_components, UnionFind},
-    flow::max_flow,
+    flow::{max_flow, Ends},
     task::{invalid, AlgoResult, Task},
 };
 use graphaxis_core::{GraphView, Rng};
@@ -30,11 +30,12 @@ pub struct Impact {
 }
 
 /// Compara la vista de referencia con la misma vista tras la caída.
-/// `terminals` define fuente y sumidero para medir la pérdida de flujo.
+/// `ends` define orígenes y destinos para medir la pérdida de flujo.
 pub fn impact(
     before: &GraphView<'_>,
     after: &GraphView<'_>,
-    terminals: Option<(u32, u32)>,
+    ends: Option<&Ends>,
+    capacity: Option<&[f64]>,
     task: &Task,
 ) -> AlgoResult<Impact> {
     let (a, b) = (weak_components(before), weak_components(after));
@@ -69,15 +70,11 @@ pub fn impact(
         .collect();
     let n = before.nodes.count().max(1) as f64;
     let flow = |v: &GraphView<'_>| -> AlgoResult<Option<f64>> {
-        match terminals {
-            Some((s, t)) if s != t => {
-                if !v.nodes.get(s) || !v.nodes.get(t) {
-                    return Ok(Some(0.0));
-                }
-                max_flow(v, s, t, task).map(|f| Some(f.value))
-            }
-            _ => Ok(None),
+        let Some(ends) = ends else { return Ok(None) };
+        if !ends.active(v).is_open() {
+            return Ok(Some(0.0));
         }
+        max_flow(v, ends, capacity, task).map(|f| Some(f.value))
     };
     Ok(Impact {
         dropped_nodes: before.nodes.count() - after.nodes.count(),

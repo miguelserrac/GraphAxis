@@ -606,8 +606,8 @@ impl App {
         if let Some((_, _, _, cmd)) = run.and_then(|i| items.into_iter().nth(i)) {
             self.palette.open = false;
             match (terminal, &cmd) {
-                (Some(true), Cmd::Go(u)) => s.terminals.0 = Some(*u),
-                (Some(false), Cmd::Go(u)) => s.terminals.1 = Some(*u),
+                (Some(true), Cmd::Go(u)) => s.set_ends(true, vec![*u]),
+                (Some(false), Cmd::Go(u)) => s.set_ends(false, vec![*u]),
                 _ => self.exec(s, cmd),
             }
         } else if close {
